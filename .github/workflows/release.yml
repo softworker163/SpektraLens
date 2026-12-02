@@ -1,0 +1,182 @@
+name: Build & Publish Signed Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '同时发布/更新 GitHub Release (含 latest.json 自更新清单)'
+        required: false
+        default: true
+        type: boolean
+      release_notes:
+        description: '可选：自定义应用内更新说明（留空则使用默认说明）'
+        required: false
+        default: ''
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: 构建正式签名 APK 并发布
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Android SDK / NDK / CMake
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMGR=$(find "$SDK/cmdline-tools" -maxdepth 3 -name sdkmanager -type f | head -1)
+          yes | "$SDKMGR" --licenses > /dev/null || true
+          "$SDKMGR" --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: 缓存 Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-release-${{ runner.os }}-${{ hashFiles('android/**/*.gradle', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: 注入正式签名密钥
+        env:
+          KEYSTORE_B64: ${{ secrets.SPEKTRA_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.SPEKTRA_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SPEKTRA_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SPEKTRA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::缺少签名密钥 Secrets (SPEKTRA_KEYSTORE_BASE64 / SPEKTRA_STORE_PASSWORD / SPEKTRA_KEY_ALIAS / SPEKTRA_KEY_PASSWORD)"
+            exit 1
+          fi
+          mkdir -p android/keystore
+          printf '%s' "$KEYSTORE_B64" | base64 -d > android/keystore/spektralens-release.p12
+          cat > android/keystore.properties <<EOF
+          storeFile=keystore/spektralens-release.p12
+          storePassword=${STORE_PASS}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASS}
+          EOF
+
+      - name: 构建正式签名 APK
+        run: |
+          python3 scripts/build.py -PpublicBuild=true :app:assembleRelease
+
+      - name: 校验签名与打包应用内自更新清单
+        env:
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$RAW_APK"
+
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$RAW_APK"
+          python3 scripts/validate_film_icons.py "$RAW_APK"
+
+          python3 - <<'PY'
+          import hashlib, json, os, re, shutil
+          from pathlib import Path
+
+          gradle = Path('android/app/build.gradle').read_text(encoding='utf-8')
+          version = re.search(r"versionName\s+'([^']+)'", gradle).group(1)
+          version_code = int(re.search(r"versionCode\s+(\d+)", gradle).group(1))
+          min_sdk = int(re.search(r"minSdk\s+(\d+)", gradle).group(1))
+
+          out_dir = Path('deliverables')
+          out_dir.mkdir(exist_ok=True)
+          raw_apk = Path('android/app/build/outputs/apk/release/app-release.apk')
+          final_apk = out_dir / f'SpektraLens-v{version}.apk'
+          shutil.copy2(raw_apk, final_apk)
+
+          sha256 = hashlib.sha256(final_apk.read_bytes()).hexdigest()
+          size_bytes = final_apk.stat().st_size
+          repo = os.environ['GITHUB_REPOSITORY']
+
+          custom_notes = os.environ.get('CUSTOM_NOTES', '').strip()
+          if not custom_notes:
+              custom_notes = (
+                  f"## SpektraLens v{version}\n"
+                  "- 换用全新包豪斯光谱光圈（方案 D）定制图标与单色主题矢量图标。\n"
+                  "- 切换独立正式签名与专属 GitHub Release 应用内自更新通道。\n"
+                  "- 同签名版本可直接覆盖升级，完整保留图库、收藏、观片台与修图记录。"
+              )
+
+          latest = {
+              'versionCode': version_code,
+              'versionName': version,
+              'apkUrl': f'https://github.com/{repo}/releases/download/v{version}/SpektraLens-v{version}.apk',
+              'sha256': sha256,
+              'sizeBytes': size_bytes,
+              'minSdk': min_sdk,
+              'releaseNotes': custom_notes,
+          }
+          (out_dir / 'latest.json').write_text(json.dumps(latest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          (out_dir / f'SpektraLens-v{version}.apk.sha256').write_text(f'{sha256}  SpektraLens-v{version}.apk\n', encoding='utf-8')
+
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as envf:
+              envf.write(f'APP_VERSION={version}\n')
+              envf.write(f'APK_FILE=deliverables/SpektraLens-v{version}.apk\n')
+              envf.write(f'APK_SHA256={sha256}\n')
+          print('Prepared:', final_apk, 'size:', size_bytes, 'sha256:', sha256)
+          PY
+
+      - name: 清理临时签名文件
+        if: always()
+        run: |
+          rm -rf android/keystore android/keystore.properties
+
+      - name: 上传构建产物 (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpektraLens-v${{ env.APP_VERSION }}-signed-release
+          path: |
+            deliverables/SpektraLens-v${{ env.APP_VERSION }}.apk
+            deliverables/SpektraLens-v${{ env.APP_VERSION }}.apk.sha256
+            deliverables/latest.json
+          retention-days: 30
+
+      - name: 发布或更新 GitHub Release
+        if: ${{ github.ref_type == 'tag' || inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${APP_VERSION}"
+          NOTES=$(python3 -c "import json; print(json.load(open('deliverables/latest.json'))['releaseNotes'])")
+          BODY="${NOTES}
+
+          ---
+          **安装包校验 (SHA-256)**：\`${APK_SHA256}\`"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" deliverables/latest.json --clobber
+            gh release edit "$TAG" --title "SpektraLens ${TAG}" --notes "$BODY" --latest
+          else
+            gh release create "$TAG" "$APK_FILE" deliverables/latest.json --title "SpektraLens ${TAG}" --notes "$BODY" --latest
+          fi

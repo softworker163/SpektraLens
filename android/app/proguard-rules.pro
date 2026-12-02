@@ -14,5 +14,9 @@
 # Preserve readable stack traces for diagnostics
 -keepattributes SourceFile,LineNumberTable
 
+# Keep readable class/member names (open-source GPL build) while retaining R8 code/resource shrinking
+# to avoid heuristic dropper/obfuscation false positives in Google Play Protect.
+-dontobfuscate
+
 # compileOnly annotations in exifinterface
 -dontwarn androidx.annotation.**

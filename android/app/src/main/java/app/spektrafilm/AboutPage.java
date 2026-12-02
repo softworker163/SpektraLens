@@ -19,7 +19,7 @@ import android.widget.TextView;
 @SuppressLint(
     "ViewConstructor") // Programmatic page with required host actions; never XML-inflated.
 final class AboutPage extends LinearLayout {
-  static final String PROJECT_URL = "https://github.com/qing1989/SpektraLens";
+  static final String PROJECT_URL = "https://github.com/softworker163/SpektraLens";
   static final String ENGINE_URL = "https://github.com/JamesQiu2005/SpektraLab";
   static final String AUTHOR_URL = "https://xhslink.cn/o/AIvtVWQhXyF";
 
@@ -179,7 +179,7 @@ final class AboutPage extends LinearLayout {
 
     sectionLabel(content, "更多");
     LinearLayout links = card();
-    linkRow(links, "项目地址", "github.com/qing1989/SpektraLens", () -> open(PROJECT_URL));
+    linkRow(links, "项目地址", "github.com/softworker163/SpektraLens", () -> open(PROJECT_URL));
     divider(links);
     linkRow(links, "内核地址", "github.com/JamesQiu2005/SpektraLab", () -> open(ENGINE_URL));
     divider(links);

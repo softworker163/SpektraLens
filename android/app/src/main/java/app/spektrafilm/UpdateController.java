@@ -21,8 +21,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Only update metadata and APK bytes cross the network; no photo or device data is read. */
 final class UpdateController {
-  static final String MANIFEST = "https://github.com/qing1989/SpektraLens/releases/latest/download/latest.json";
-  static final String RELEASES = "https://github.com/qing1989/SpektraLens/releases/latest";
+  static final String MANIFEST = "https://github.com/softworker163/SpektraLens/releases/latest/download/latest.json";
+  static final String RELEASES = "https://github.com/softworker163/SpektraLens/releases/latest";
   static final String EXTRA_STARTING_VERSION_CODE = "spektra.starting_version_code";
   static final String EXTRA_TARGET_VERSION_CODE = "spektra.target_version_code";
   private final Activity activity;

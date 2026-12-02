@@ -69,7 +69,7 @@ manifest_sha256 = hashlib.sha256(manifest_apk.read_bytes()).hexdigest()
 latest = {
     'versionCode': version_code,
     'versionName': version,
-    'apkUrl': f'https://github.com/qing1989/SpektraLens/releases/download/v{version}/SpektraLens-v{version}.apk',
+    'apkUrl': f'https://github.com/softworker163/SpektraLens/releases/download/v{version}/SpektraLens-v{version}.apk',
     'sha256': manifest_sha256,
     'sizeBytes': manifest_apk.stat().st_size,
     'minSdk': int(re.search(r'minSdk\s+(\d+)', gradle).group(1)),

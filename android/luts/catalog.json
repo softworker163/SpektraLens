@@ -1,5 +1,41 @@
 [
   {
+    "id": "samsung_portrait",
+    "name": "三星 · 通透人像",
+    "subtitle": "柔和肤色 · 去黄提亮气色",
+    "category": "三星",
+    "source": "SpektraLens Samsung Tuned",
+    "file": "samsung_portrait.cube",
+    "size": 33
+  },
+  {
+    "id": "samsung_landscape",
+    "name": "三星 · 自然风景",
+    "subtitle": "克制蓝绿过艳 · 森系层次",
+    "category": "三星",
+    "source": "SpektraLens Samsung Tuned",
+    "file": "samsung_landscape.cube",
+    "size": 33
+  },
+  {
+    "id": "samsung_street",
+    "name": "三星 · 质感街拍",
+    "subtitle": "压实 HDR 暗部 · 电影反差",
+    "category": "三星",
+    "source": "SpektraLens Samsung Tuned",
+    "file": "samsung_street.cube",
+    "size": 33
+  },
+  {
+    "id": "samsung_japanese",
+    "name": "三星 · 清新日系",
+    "subtitle": "轻盈空气感 · 咖啡与晴天",
+    "category": "三星",
+    "source": "SpektraLens Samsung Tuned",
+    "file": "samsung_japanese.cube",
+    "size": 33
+  },
+  {
     "id": "fuji_classic_chrome",
     "name": "Classic Chrome",
     "subtitle": "富士经典正片 · 人文扫街",

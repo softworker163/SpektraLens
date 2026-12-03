@@ -11,7 +11,7 @@ import java.util.*;
 /** Manages built-in and user-imported .cube 3D/1D LUTs without Android framework dependencies. */
 final class LutCatalog {
   static final long MAX_CUBE_BYTES = 16L * 1024L * 1024L;
-  static final String[] CATEGORIES = {"全部", "自导入", "富士", "人像", "日系", "电影", "夜景", "黑白"};
+  static final String[] CATEGORIES = {"全部", "自导入", "三星", "富士", "人像", "日系", "电影", "夜景", "黑白"};
 
   static final class LutEntry {
     final String id;

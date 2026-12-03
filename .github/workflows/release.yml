@@ -122,9 +122,8 @@ jobs:
           if not custom_notes:
               custom_notes = (
                   f"## SpektraLens v{version}\n"
-                  "- 全新「风格」双模式引擎：顶部支持 `[ 光谱胶片 | LUT 调色 ]` 彻底分离切换，互不干涉；两种模式均自带「原图」直修选项与清晰激活状态。\n"
-                  "- 内置 12 款高口碑开源精选 3D LUT（富士 Classic Chrome / Astia / Pro Neg Hi / Velvia / Acros、slay 手机人像/暖金/哑光/电影/霓虹、Kodak 2383 / Fuji 3513），支持 0–100% 强度调节及导入本地 `.cube` LUT 文件（长按可重命名/删除）。\n"
-                  "- 调整面板新增「细节」分组与「自然饱和度」：支持清晰度、锐化（自适应缩放）、去噪点（YCbCr 边缘保持降噪，重点抑制暗部彩斑），提升手机照片通透感与细节。"
+                  "- 修复导入照片时上游显影引擎报错 `unknown parameter 'bypass_spectral'` 的问题（在桥接层剥离内部路由字段后再传入光谱引擎）。\n"
+                  "- 完整保留 v0.6.9 全部新特性：「光谱胶片 | LUT 调色」双模式分离、12 款精选内置 3D LUT + 本地 `.cube` 导入、以及「细节」（清晰度/锐化/去噪点）与「自然饱和度」。"
               )
 
           latest = {

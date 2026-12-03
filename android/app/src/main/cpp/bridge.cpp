@@ -136,7 +136,23 @@ void remember_engine_params(Context *c) {
     else c->applied_params.clear();
     if (reply) spk_string_free(reply);
 }
-void set_params(Context *c, const std::string &p) {
+std::string strip_bridge_params(const std::string &p, bool *bypass_out = nullptr) {
+    spk::Json parsed;
+    std::string error;
+    if (!spk::Json::parse(p, parsed, error) || !parsed.is_object()) {
+        if (bypass_out) *bypass_out = false;
+        return p;
+    }
+    if (bypass_out) *bypass_out = parsed.at("bypass_spectral").as_bool();
+    if (!parsed.has("bypass_spectral")) return p;
+    spk::Json clean = spk::Json::object();
+    for (const auto &kv : parsed.fields()) {
+        if (kv.first != "bypass_spectral") clean.set(kv.first, kv.second);
+    }
+    return clean.dump();
+}
+void set_params(Context *c, const std::string &raw_p) {
+    const std::string p = strip_bridge_params(raw_p);
     if (!c->session)
         throw std::runtime_error("No photograph loaded");
     if (c->applied_params == p) return;
@@ -239,17 +255,13 @@ mobile::Image16 build_direct_srgb(Context *c, const float *rgb, uint32_t w, uint
     }
     return im;
 }
-void open_rgb(Context *c, const float *rgb, uint32_t w, uint32_t h, const std::string &p,
+void open_rgb(Context *c, const float *rgb, uint32_t w, uint32_t h, const std::string &raw_p,
               bool linear_prophoto) {
     // Release any retained mapped preview buffer BEFORE spk_open triggers trim_pool(0) /
     // pipeline allocation, avoiding live buffer reuse or peak memory doubling.
     c->clear_source();
     bool bypass_spectral = false;
-    spk::Json pj;
-    std::string perr;
-    if (spk::Json::parse(p, pj, perr) && pj.is_object()) {
-        bypass_spectral = pj.at("bypass_spectral").as_bool();
-    }
+    const std::string p = strip_bridge_params(raw_p, &bypass_spectral);
     if (bypass_spectral || (w <= 1024 && h <= 1024)) {
         c->direct_srgb = build_direct_srgb(c, rgb, w, h, linear_prophoto);
     }

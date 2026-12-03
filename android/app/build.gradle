@@ -35,8 +35,8 @@ android {
         applicationId testBuild ? 'app.spektrafilm.test' : 'app.spektrafilm'
         minSdk 29
         targetSdk 35
-        versionCode 38
-        versionName '0.6.6'
+        versionCode 39
+        versionName '0.6.7'
         if (testBuild) versionNameSuffix '-test'
         manifestPlaceholders = [
             appLabel: testBuild ? 'SpektraLens Test' : '@string/app_name'
@@ -254,6 +254,23 @@ tasks.register('testCurveMath', JavaExec) {
     mainClass = 'app.spektrafilm.CurveMathTest'
 }
 tasks.named('check').configure { dependsOn 'testCurveMath' }
+
+def deviceBrandTestClasses = layout.buildDirectory.dir('device-brand-policy-tests')
+tasks.register('compileDeviceBrandPolicyTests', JavaCompile) {
+    source 'src/main/java/app/spektrafilm/DeviceBrandPolicy.java',
+            'src/test/java/app/spektrafilm/DeviceBrandPolicyTest.java'
+    classpath = files()
+    destinationDirectory = deviceBrandTestClasses
+    sourceCompatibility = '17'
+    targetCompatibility = '17'
+    options.encoding = 'UTF-8'
+}
+tasks.register('testDeviceBrandPolicy', JavaExec) {
+    dependsOn 'compileDeviceBrandPolicyTests'
+    classpath = files(deviceBrandTestClasses)
+    mainClass = 'app.spektrafilm.DeviceBrandPolicyTest'
+}
+tasks.named('check').configure { dependsOn 'testDeviceBrandPolicy' }
 
 gradle.taskGraph.whenReady { graph ->
     if (graph.allTasks.any { it.name.toLowerCase().contains('release') }

@@ -74,6 +74,30 @@ final class EngineResources {
     return directory;
   }
 
+  /** Extract Noto Sans SC into a sibling font directory so EngineResources' .ready fingerprint stays unchanged. */
+  static synchronized void prepareCardFont(Context context, File fontDir) {
+    try {
+      if (!fontDir.isDirectory() && !fontDir.mkdirs()) return;
+      File target = new File(fontDir, "noto_card.ttf");
+      if (target.isFile() && target.length() > 1_000_000L) return;
+      File pending = new File(fontDir, "noto_card.ttf.tmp");
+      try (InputStream in = context.getResources().openRawResource(R.font.noto_sans_sc_variable);
+          OutputStream out = new FileOutputStream(pending)) {
+        byte[] buffer = new byte[65536];
+        int count;
+        while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+      }
+      if (!pending.renameTo(target)) {
+        Files.move(
+            pending.toPath(),
+            target.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      }
+    } catch (Exception ignored) {
+      // Fallback gracefully to Latin card font if extraction fails.
+    }
+  }
+
   private static PackageInfo packageInfo(Context context) {
     try {
       return context.getPackageManager().getPackageInfo(context.getPackageName(), 0);

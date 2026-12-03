@@ -1206,14 +1206,16 @@ Image16 apply_edits(const uint16_t *pixels, uint32_t w, uint32_t h, uint32_t str
     float base[3] = {.008f, .008f, .008f};
     if (f.style == "clean_white" || f.style == "instant")
         base[0] = base[1] = base[2] = .96f;
-    else if (f.style == "film_card_white") {
-        base[0] = 248.f / 255.f;
-        base[1] = 247.f / 255.f;
-        base[2] = 244.f / 255.f;
-    } else if (f.style == "film_card_black") {
-        base[0] = 15.f / 255.f;
-        base[1] = 15.f / 255.f;
-        base[2] = 18.f / 255.f;
+    else if (f.film_card()) {
+        if (f.plate_dark) {
+            base[0] = 15.f / 255.f;
+            base[1] = 15.f / 255.f;
+            base[2] = 18.f / 255.f;
+        } else {
+            base[0] = 248.f / 255.f;
+            base[1] = 247.f / 255.f;
+            base[2] = 244.f / 255.f;
+        }
     }
     const uint16_t base_q[4] = {quant(base[0]), quant(base[1]), quant(base[2]), 65535};
     auto fill_span = [&](uint32_t y, uint32_t x_begin, uint32_t x_end) {
@@ -1332,10 +1334,10 @@ Image16 apply_edits(const uint16_t *pixels, uint32_t w, uint32_t h, uint32_t str
     leak.apply(out, f.left, f.top, geo.out_w, geo.out_h, f.acetate());
     if (analysis && !film_edge)
         analyze_photo(*analysis, out, f.left, f.top, geo.out_w, geo.out_h);
-    paper_caption(out, f, edits, geo.out_h);
+    if (!f.has_plate()) paper_caption(out, f, edits, geo.out_h);
     date(out, edits, f.left, f.top, geo.out_w, geo.out_h);
     if (f.film != FilmBorder::None) finish_film_border(out, f, edits, transparent_frame);
-    if (f.film_card()) finish_film_card(out, f, edits, resources);
+    if (f.has_plate()) finish_film_card(out, f, edits, resources);
     return out;
 }
 spk::Json output_dimensions(uint32_t w, uint32_t h, const spk::Json &edits) {

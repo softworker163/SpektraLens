@@ -13,9 +13,9 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
-#include <mutex>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace mobile {
 namespace {
@@ -70,16 +70,17 @@ float grain(int x, int y) {
 struct BorderPainter {
     Image16 &image;
     const bool rotated;
+    const int canvas_w;
     const int width, height;
 
-    BorderPainter(Image16 &image, bool rotated = false)
-        : image(image), rotated(rotated), width(rotated ? image.height : image.width),
-          height(rotated ? image.width : image.height) {}
+    BorderPainter(Image16 &image, int cw, int ch, bool rotated = false)
+        : image(image), rotated(rotated), canvas_w(cw),
+          width(rotated ? ch : cw), height(rotated ? cw : ch) {}
 
     // Keep the strip decoration in landscape coordinates. A portrait photo rotates only the
     // strip artwork, independently of the image's crop/rotation.
     uint16_t *at(int u, int v) const {
-        return rotated ? pixel(image, height - 1 - v, u) : pixel(image, u, v);
+        return rotated ? pixel(image, canvas_w - 1 - v, u) : pixel(image, u, v);
     }
 
     template <typename Draw>
@@ -198,7 +199,7 @@ void decorate_strip(Image16 &image, const FrameLayout &f, const std::string &lab
                     const std::string &number) {
     const bool rotate = f.photo_height > f.photo_width;
     const bool bw = f.film == FilmBorder::Silver135;
-    const BorderPainter p(image, rotate);
+    const BorderPainter p(image, int(image.width), f.film_height(), rotate);
     const float rail = rotate ? f.left : f.top;
     const float end = rotate ? f.top : f.left;
     const float length = rotate ? f.photo_height : f.photo_width;
@@ -312,8 +313,9 @@ void decorate_sheet(const BorderPainter &p, const FrameLayout &f, const std::str
 
 template <typename Paint>
 void each_rebate_pixel(Image16 &image, const FrameLayout &f, int inner, const Paint &paint) {
+    const int fh = f.film_height();
     const int right = f.left + f.photo_width, bottom = f.top + f.photo_height;
-    for (int y = 0; y < int(image.height); ++y) {
+    for (int y = 0; y < fh; ++y) {
         if (y < f.top + inner || y >= bottom - inner || f.photo_width <= 2 * inner) {
             for (int x = 0; x < int(image.width); ++x) paint(pixel(image, x, y), x, y);
         } else {
@@ -322,15 +324,238 @@ void each_rebate_pixel(Image16 &image, const FrameLayout &f, int inner, const Pa
         }
     }
 }
+
+std::string to_lower_ascii(std::string_view s) {
+    std::string out(s);
+    for (char &ch : out)
+        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+std::string to_upper_ascii(std::string_view s) {
+    std::string out(s);
+    for (char &ch : out)
+        ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+std::string trim_ascii(std::string_view s) {
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return std::string(s.substr(a, b - a));
+}
+
+bool contains_ci(std::string_view hay, std::string_view needle) {
+    if (needle.empty()) return true;
+    const std::string h = to_lower_ascii(hay);
+    const std::string n = to_lower_ascii(needle);
+    return h.find(n) != std::string::npos;
+}
+
+std::string detect_brand_id(std::string_view make, std::string_view model) {
+    const std::string m = to_lower_ascii(std::string(make) + " " + std::string(model));
+    if (m.find("nikon") != std::string::npos) return "nikon";
+    if (m.find("canon") != std::string::npos) return "canon";
+    if (m.find("sony") != std::string::npos || m.find("ilce") != std::string::npos || m.find("ilme") != std::string::npos) return "sony";
+    if (m.find("fuji") != std::string::npos || m.find("x100") != std::string::npos || m.find("gfx") != std::string::npos) return "fujifilm";
+    if (m.find("leica") != std::string::npos) return "leica";
+    if (m.find("hasselblad") != std::string::npos) return "hasselblad";
+    if (m.find("ricoh") != std::string::npos || m.find("gr iii") != std::string::npos || m.find("gr ii") != std::string::npos) return "ricoh";
+    if (m.find("olympus") != std::string::npos || m.find("om digital") != std::string::npos || m.find("om-1") != std::string::npos) return "olympus";
+    if (m.find("panasonic") != std::string::npos || m.find("lumix") != std::string::npos || m.find("dc-s") != std::string::npos) return "panasonic";
+    if (m.find("pentax") != std::string::npos) return "pentax";
+    if (m.find("sigma") != std::string::npos) return "sigma";
+    if (m.find("samsung") != std::string::npos || m.find("sm-s") != std::string::npos || m.find("sm-g") != std::string::npos || m.find("sm-f") != std::string::npos) return "samsung";
+    if (m.find("apple") != std::string::npos || m.find("iphone") != std::string::npos || m.find("ipad") != std::string::npos) return "apple";
+    if (m.find("xiaomi") != std::string::npos || m.find("redmi") != std::string::npos || m.find("2403") != std::string::npos || m.find("2501") != std::string::npos) return "xiaomi";
+    if (m.find("huawei") != std::string::npos) return "huawei";
+    if (m.find("oppo") != std::string::npos || m.find("oneplus") != std::string::npos || m.find("hasselblad") != std::string::npos) return "oppo";
+    if (m.find("vivo") != std::string::npos || m.find("iqoo") != std::string::npos) return "vivo";
+    if (m.find("google") != std::string::npos || m.find("pixel") != std::string::npos) return "google";
+    return "spektra";
+}
+
+std::string format_brand_display(std::string_view brand_id, std::string_view raw_make) {
+    if (brand_id == "nikon") return "NIKON";
+    if (brand_id == "canon") return "Canon";
+    if (brand_id == "sony") return "SONY";
+    if (brand_id == "fujifilm") return "FUJIFILM";
+    if (brand_id == "leica") return "Leica";
+    if (brand_id == "hasselblad") return "HASSELBLAD";
+    if (brand_id == "ricoh") return "RICOH";
+    if (brand_id == "olympus") return "OM SYSTEM";
+    if (brand_id == "panasonic") return "LUMIX";
+    if (brand_id == "pentax") return "PENTAX";
+    if (brand_id == "sigma") return "SIGMA";
+    if (brand_id == "samsung") return "SAMSUNG";
+    if (brand_id == "apple") return "Apple";
+    if (brand_id == "xiaomi") return "Xiaomi";
+    if (brand_id == "huawei") return "HUAWEI";
+    if (brand_id == "oppo") return "OPPO";
+    if (brand_id == "vivo") return "vivo";
+    if (brand_id == "google") return "Google";
+    std::string cleaned = trim_ascii(raw_make);
+    return cleaned.empty() ? "SPEKTRALENS" : to_upper_ascii(cleaned);
+}
+
+std::string clean_model_name(std::string_view make, std::string_view model) {
+    std::string mk = trim_ascii(make);
+    std::string md = trim_ascii(model);
+    if (md.empty() && mk.empty()) return "";
+    const std::string up = to_upper_ascii(md);
+
+    // Friendly market names for popular Samsung Galaxy / Sony Alpha / Nikon models
+    if (up.rfind("SM-S938", 0) == 0) md = "Galaxy S25 Ultra";
+    else if (up.rfind("SM-S936", 0) == 0) md = "Galaxy S25+";
+    else if (up.rfind("SM-S931", 0) == 0) md = "Galaxy S25";
+    else if (up.rfind("SM-S928", 0) == 0) md = "Galaxy S24 Ultra";
+    else if (up.rfind("SM-S926", 0) == 0) md = "Galaxy S24+";
+    else if (up.rfind("SM-S921", 0) == 0) md = "Galaxy S24";
+    else if (up.rfind("SM-S918", 0) == 0) md = "Galaxy S23 Ultra";
+    else if (up.rfind("SM-S916", 0) == 0) md = "Galaxy S23+";
+    else if (up.rfind("SM-S911", 0) == 0) md = "Galaxy S23";
+    else if (up.rfind("SM-S908", 0) == 0) md = "Galaxy S22 Ultra";
+    else if (up.rfind("SM-F956", 0) == 0) md = "Galaxy Z Fold6";
+    else if (up.rfind("SM-F946", 0) == 0) md = "Galaxy Z Fold5";
+    else if (up == "ILCE-7M4") md = "α7 IV";
+    else if (up == "ILCE-7M3") md = "α7 III";
+    else if (up == "ILCE-7RM5") md = "α7R V";
+    else if (up == "ILCE-7CM2") md = "α7C II";
+    else if (up == "ILCE-7C") md = "α7C";
+    else if (up == "ILCE-6700") md = "α6700";
+    else if (up == "NIKON Z F") md = "Z f";
+    else if (up == "NIKON Z FC") md = "Z fc";
+
+    const std::string bid = detect_brand_id(mk, md);
+    const std::string brand = format_brand_display(bid, mk);
+    if (md.empty()) return brand;
+
+    // Strip redundant leading brand from model (e.g. "NIKON Z 8" -> "Z 8", "Apple iPhone" -> "iPhone")
+    std::string md_clean = md;
+    const std::string md_lo = to_lower_ascii(md);
+    for (std::string_view prefix : {"nikon corporation ", "nikon ", "canon ", "sony ", "fujifilm ",
+                                    "leica camera ag ", "leica ", "hasselblad ", "ricoh imaging company, ltd. ",
+                                    "ricoh ", "om digital solutions ", "olympus corporation ", "olympus ",
+                                    "panasonic ", "pentax ", "sigma ", "samsung ", "apple ", "xiaomi ",
+                                    "huawei ", "oppo ", "vivo ", "google "}) {
+        if (md_lo.rfind(prefix, 0) == 0) {
+            md_clean = trim_ascii(md.substr(prefix.size()));
+            break;
+        }
+    }
+    if (md_clean.empty()) return brand;
+    if (bid == "spektra" && mk.empty()) return md_clean;
+    if (contains_ci(md_clean, brand)) return md_clean;
+    return brand + " " + md_clean;
+}
+
+std::string format_focal(double focal_mm, int focal_35mm) {
+    char buf[32];
+    // For compact/phone sensors (< 12mm physical focal length), prefer 35mm equivalent when valid.
+    if (focal_35mm > 0 && (focal_mm <= 0.0 || focal_mm < 12.0)) {
+        std::snprintf(buf, sizeof(buf), "%dmm", focal_35mm);
+        return buf;
+    }
+    double val = focal_mm > 0.0 ? focal_mm : double(focal_35mm);
+    if (val <= 0.0) return "";
+    if (std::abs(val - std::round(val)) < 0.05) {
+        std::snprintf(buf, sizeof(buf), "%dmm", int(std::lround(val)));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.1fmm", val);
+    }
+    return buf;
+}
+
+std::string format_aperture(double aperture) {
+    if (aperture <= 0.0) return "";
+    char buf[32];
+    if (std::abs(aperture - std::round(aperture)) < 0.05) {
+        std::snprintf(buf, sizeof(buf), "f/%d", int(std::lround(aperture)));
+    } else {
+        std::snprintf(buf, sizeof(buf), "f/%.1f", aperture);
+    }
+    return buf;
+}
+
+std::string format_shutter(double shutter) {
+    if (shutter <= 0.0) return "";
+    char buf[32];
+    if (shutter >= 0.995) {
+        if (std::abs(shutter - std::round(shutter)) < 0.05)
+            std::snprintf(buf, sizeof(buf), "%ds", int(std::lround(shutter)));
+        else
+            std::snprintf(buf, sizeof(buf), "%.1fs", shutter);
+    } else {
+        int denom = std::max(1, int(std::lround(1.0 / shutter)));
+        std::snprintf(buf, sizeof(buf), "1/%ds", denom);
+    }
+    return buf;
+}
+
+std::string format_iso(double iso) {
+    if (iso <= 0.0) return "";
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "ISO %d", int(std::lround(iso)));
+    return buf;
+}
+
+std::string format_exif_params(const spk::Json &edits) {
+    const std::string f = format_focal(edits.at("source_focal_mm").as_double(),
+                                       edits.at("source_focal_35mm").as_int());
+    const std::string a = format_aperture(edits.at("source_aperture").as_double());
+    const std::string s = format_shutter(edits.at("source_shutter").as_double());
+    const std::string i = format_iso(edits.at("source_iso").as_double());
+    std::string out;
+    auto push = [&](const std::string &part) {
+        if (part.empty()) return;
+        if (!out.empty()) out += "  ";
+        out += part;
+    };
+    push(f); push(a); push(s); push(i);
+    return out;
+}
+
+PlateMode resolve_plate_mode(const std::string &style, const spk::Json &j) {
+    if (style == "none" || style.empty()) return PlateMode::Off;
+    const std::string raw = j.at("card_mode").as_string();
+    const bool is_card = (style == "film_card_white" || style == "film_card_black");
+    if (raw == "exif") return PlateMode::Exif;
+    if (raw == "film") return PlateMode::Film;
+    if (raw == "mix") return PlateMode::Mix;
+    if (raw == "off") return is_card ? PlateMode::Film : PlateMode::Off;
+    if (!is_card) return PlateMode::Off;
+
+    const std::string logo = j.at("card_logo").as_string();
+    const bool has_device = !j.at("card_device").as_string().empty()
+        || !j.at("source_model").as_string().empty()
+        || !j.at("source_make").as_string().empty()
+        || (!logo.empty() && logo != "auto" && logo != "canister");
+    return has_device ? PlateMode::Exif : PlateMode::Film;
+}
+
+bool resolve_plate_dark(const std::string &style, FilmBorder film, const spk::Json &j) {
+    const std::string theme = j.at("card_theme").as_string();
+    if (theme == "dark") return true;
+    if (theme == "light") return false;
+    if (style == "film_card_black") return true;
+    if (film != FilmBorder::None && film != FilmBorder::Slide) return true;
+    return false;
+}
 } // namespace
 
 FrameLayout::FrameLayout(uint32_t w, uint32_t h, const spk::Json &j)
     : photo_width(w), photo_height(h), style(j.at("edge_style").as_string()), film(film_style(style)) {
     if (style.empty()) style = "none";
+    plate_mode = resolve_plate_mode(style, j);
+    plate_dark = resolve_plate_dark(style, film, j);
+
     if (!identity()) {
         const int short_edge = std::min(w, h), long_edge = std::max(w, h);
         const float amount = std::clamp(float(j.at("edge_amount").as_double(6)), 2.f, 15.f);
         const int margin = std::max(2, int(std::lround(short_edge * amount / 100.f)));
+        const bool landscape = w >= h;
+        const int card_bar_h = std::max(16, int(std::lround(short_edge * (landscape ? .146f : .152f))));
         left = right = top = bottom = margin;
         if (strip(film)) {
             const int end = std::max(1, int(std::lround(margin * .56)));
@@ -355,15 +580,16 @@ FrameLayout::FrameLayout(uint32_t w, uint32_t h, const spk::Json &j)
         } else if (film == FilmBorder::Sheet) {
             top = int(std::lround(margin * 1.45f));
             bottom = int(std::lround(margin * 1.12f));
+        } else if (style == "clean_white") {
+            if (has_plate()) bottom = std::max(margin, card_bar_h);
         } else if (style == "instant") {
             bottom = top * 3;
+            if (has_plate()) bottom = std::max(bottom, card_bar_h);
         } else if (style == "film_card_white") {
-            const bool landscape = w >= h;
             const int pad = std::max(4, int(std::lround(short_edge * (landscape ? .048f : .050f))));
             left = right = top = pad;
             bottom = std::max(16, int(std::lround(short_edge * (landscape ? .146f : .152f))));
         } else if (style == "film_card_black") {
-            const bool landscape = w >= h;
             if (landscape) {
                 const int pad = std::max(4, int(std::lround(short_edge * .038f)));
                 const int gap_mid = std::max(4, int(std::lround(short_edge * .036f)));
@@ -376,12 +602,16 @@ FrameLayout::FrameLayout(uint32_t w, uint32_t h, const spk::Json &j)
                 bottom = std::max(18, int(std::lround(short_edge * .160f)));
             }
         }
+        if (film != FilmBorder::None && has_plate()) {
+            plate_height = std::max(18, int(std::lround(short_edge * (landscape ? .146f : .152f))));
+        }
     }
     width = w + left + right;
-    height = h + top + bottom;
+    height = h + top + bottom + plate_height;
 }
 
 void paint_film_base(Image16 &image, const FrameLayout &f) {
+    const int fh = f.film_height();
     const bool slide = f.film == FilmBorder::Slide;
     const bool medium = f.film == FilmBorder::Medium120;
     const bool translucent = f.film == FilmBorder::Silver135;
@@ -392,7 +622,7 @@ void paint_film_base(Image16 &image, const FrameLayout &f) {
     const float corner_radius = std::max(.5f, pad * (slide ? .23f : .13f));
     const float rim = slide ? bevel : std::max(1.f, short_edge * .002f);
     const float half_w = .5f * f.photo_width, half_h = .5f * f.photo_height;
-    const float outer_w = image.width * .5f, outer_h = image.height * .5f;
+    const float outer_w = image.width * .5f, outer_h = fh * .5f;
     const Color color = slide ? Color{.896f, .879f, .839f}
         : translucent ? Color{.125f, .142f, .167f}
         : f.film == FilmBorder::Warm135 ? Color{.143f, .088f, .064f}
@@ -447,7 +677,7 @@ void paint_film_base(Image16 &image, const FrameLayout &f) {
         // Continue the leftmost photo pixels into the wedges; the strip itself has no holes.
         const float depth = .34f * f.left;
         const float half = std::max(1.f, short_edge * .010f);
-        const BorderPainter p(image);
+        const BorderPainter p(image, int(image.width), fh);
         for (float row : {.145f, .205f}) {
             const float cy = f.top + f.photo_height * row;
             p.sample(f.left - depth - 1.f, cy - half - 1.f, f.left, cy + half + 1.f,
@@ -467,7 +697,7 @@ void finish_film_border(Image16 &image, const FrameLayout &f, const spk::Json &e
     std::string label = edits.at("film_label").as_string().substr(0, 40);
     if (label.empty()) label = "SPEKTRA";
     const std::string number = std::to_string(std::clamp(edits.at("edge_frame_number").as_int(36), 0, 99));
-    const BorderPainter p(image);
+    const BorderPainter p(image, int(image.width), f.film_height());
     if (strip(f.film)) decorate_strip(image, f, label, number);
     else if (f.film == FilmBorder::Slide) decorate_slide(p, f, number);
     else if (f.film == FilmBorder::Medium120) decorate_medium(p, f, label, number);
@@ -529,7 +759,7 @@ const FilmCardSpec &film_card_spec(std::string_view stock_id) {
     return kFilmCardSpecs[0];
 }
 
-struct CanisterRgba {
+struct RgbaAsset {
     int width = 0, height = 0;
     std::vector<uint8_t> rgba;
 };
@@ -540,34 +770,57 @@ struct CardAssetCache {
     std::vector<uint8_t> font_bytes;
     stbtt_fontinfo font{};
     bool font_ready = false;
-    std::unordered_map<std::string, CanisterRgba> canisters;
+    std::vector<uint8_t> cjk_bytes;
+    stbtt_fontinfo cjk_font{};
+    bool cjk_ready = false;
+    std::unordered_map<std::string, RgbaAsset> canisters;
+    std::unordered_map<std::string, RgbaAsset> brands;
 
-    void ensure_font(const std::string &resources) {
-        if (resources.empty()) return;
-        if (loaded_dir == resources && font_ready) return;
-        if (loaded_dir != resources) {
-            canisters.clear();
-            font_bytes.clear();
-            font_ready = false;
-            loaded_dir = resources;
-        }
-        const auto path = std::filesystem::path(resources) / "canisters" / "inter_card.ttf";
+    static bool load_font_file(const std::filesystem::path &path,
+                               std::vector<uint8_t> &bytes,
+                               stbtt_fontinfo &info) {
         std::ifstream input(path, std::ios::binary);
-        if (!input) return;
-        font_bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-        if (!font_bytes.empty() && stbtt_InitFont(&font, font_bytes.data(), 0))
-            font_ready = true;
+        if (!input) return false;
+        bytes.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        return !bytes.empty() && stbtt_InitFont(&info, bytes.data(), 0) != 0;
     }
 
-    const CanisterRgba *canister(const std::string &resources, const std::string &stock_id) {
-        if (resources.empty()) return nullptr;
-        ensure_font(resources);
-        auto it = canisters.find(stock_id);
-        if (it != canisters.end())
+    void ensure_fonts(const std::string &resources) {
+        if (resources.empty()) return;
+        if (loaded_dir != resources) {
+            canisters.clear();
+            brands.clear();
+            font_bytes.clear();
+            font_ready = false;
+            cjk_bytes.clear();
+            cjk_ready = false;
+            loaded_dir = resources;
+        }
+        const auto res_path = std::filesystem::path(resources);
+        if (!font_ready) {
+            font_ready = load_font_file(res_path / "canisters" / "inter_card.ttf", font_bytes, font);
+        }
+        if (!cjk_ready) {
+            // Noto Sans SC is staged outside EngineResources' verified directory so its .ready
+            // fingerprint remains untouched. Also allow canisters/noto_card.ttf for standalone tests.
+            const auto sibling = res_path.parent_path() / "card_fonts" / "noto_card.ttf";
+            const auto local = res_path / "canisters" / "noto_card.ttf";
+            if (std::filesystem::is_regular_file(sibling))
+                cjk_ready = load_font_file(sibling, cjk_bytes, cjk_font);
+            else if (std::filesystem::is_regular_file(local))
+                cjk_ready = load_font_file(local, cjk_bytes, cjk_font);
+        }
+    }
+
+    const RgbaAsset *load_png_cached(std::unordered_map<std::string, RgbaAsset> &pool,
+                                     size_t max_entries,
+                                     const std::string &key,
+                                     const std::filesystem::path &path) {
+        auto it = pool.find(key);
+        if (it != pool.end())
             return it->second.rgba.empty() ? nullptr : &it->second;
-        if (canisters.size() >= 10) canisters.clear();
-        CanisterRgba entry;
-        const auto path = std::filesystem::path(resources) / "canisters" / (stock_id + ".png");
+        if (pool.size() >= max_entries) pool.clear();
+        RgbaAsset entry;
         int w = 0, h = 0, ch = 0;
         if (unsigned char *raw = stbi_load(path.string().c_str(), &w, &h, &ch, 4)) {
             if (w > 0 && h > 0) {
@@ -577,8 +830,25 @@ struct CardAssetCache {
             }
             stbi_image_free(raw);
         }
-        auto [inserted, _] = canisters.emplace(stock_id, std::move(entry));
+        auto [inserted, _] = pool.emplace(key, std::move(entry));
         return inserted->second.rgba.empty() ? nullptr : &inserted->second;
+    }
+
+    const RgbaAsset *canister(const std::string &resources, const std::string &stock_id) {
+        if (resources.empty()) return nullptr;
+        ensure_fonts(resources);
+        return load_png_cached(
+            canisters, 12, stock_id,
+            std::filesystem::path(resources) / "canisters" / (stock_id + ".png"));
+    }
+
+    const RgbaAsset *brand_logo(const std::string &resources, const std::string &brand_id, bool dark_bg) {
+        if (resources.empty() || brand_id.empty()) return nullptr;
+        ensure_fonts(resources);
+        const std::string key = brand_id + (dark_bg ? "_dark" : "_light");
+        return load_png_cached(
+            brands, 32, key,
+            std::filesystem::path(resources) / "canisters" / "brands" / (key + ".png"));
     }
 };
 
@@ -587,9 +857,18 @@ CardAssetCache &card_cache() {
     return cache;
 }
 
-std::string today_card_date(const spk::Json &edits) {
-    std::string value = edits.at("card_date").as_string();
-    if (!value.empty()) return value.substr(0, 20);
+std::string resolve_card_date(const spk::Json &edits) {
+    if (edits.has("card_date")) {
+        return edits.at("card_date").as_string().substr(0, 24);
+    }
+    const std::string dt = edits.at("source_datetime").as_string();
+    // EXIF format "YYYY:MM:DD HH:MM:SS" -> "YYYY.MM.DD"
+    if (dt.size() >= 10 && dt[4] == ':' && dt[7] == ':') {
+        std::string date = dt.substr(0, 10);
+        date[4] = '.';
+        date[7] = '.';
+        return date;
+    }
     std::time_t now = std::time(nullptr);
     std::tm tm_now{};
 #if defined(_WIN32)
@@ -640,37 +919,47 @@ void draw_line_seg(Image16 &im, int x0, int y0, int x1, int y1, const Color &col
     }
 }
 
-// Composite 3D canister PNG with box-area/bilinear filtering and soft elliptical studio contact shadow.
-int blit_canister(Image16 &im, const CanisterRgba *can, int x, int y, int target_h, bool dark_bg) {
-    if (!can || can->width <= 0 || can->height <= 0 || target_h <= 0) {
-        return std::max(1, int(std::lround(target_h * .68f)));
+void fill_solid_rect(Image16 &im, int x0, int y0, int x1, int y1, const Color &col) {
+    const int lx0 = std::max(0, x0), ly0 = std::max(0, y0);
+    const int lx1 = std::min(int(im.width), x1), ly1 = std::min(int(im.height), y1);
+    const uint16_t q[4] = {channel(col[0]), channel(col[1]), channel(col[2]), 65535};
+    for (int y = ly0; y < ly1; ++y) {
+        for (int x = lx0; x < lx1; ++x) {
+            auto *p = pixel(im, x, y);
+            p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; p[3] = 65535;
+        }
     }
-    const int target_w = std::max(1, int(std::lround(double(can->width) * target_h / double(can->height))));
+}
 
-    // Subtle soft studio contact shadow right beneath canister bottom rim
-    const float scx = x + target_w * .5f;
-    const float scy = y + target_h * .97f;
-    const float srx = std::max(2.f, target_w * .56f);
-    const float sry = std::max(1.5f, target_h * .085f);
-    const float max_sh = dark_bg ? .48f : .22f;
-    const int sx0 = std::max(0, int(std::floor(scx - srx * 1.6f)));
-    const int sx1 = std::min(int(im.width) - 1, int(std::ceil(scx + srx * 1.6f)));
-    const int sy0 = std::max(0, int(std::floor(scy - sry * 1.8f)));
-    const int sy1 = std::min(int(im.height) - 1, int(std::ceil(scy + sry * 1.8f)));
-    for (int yy = sy0; yy <= sy1; ++yy) {
-        const float ny = (yy + .5f - scy) / sry;
-        for (int xx = sx0; xx <= sx1; ++xx) {
-            const float nx = (xx + .5f - scx) / srx;
-            const float r2 = nx * nx + ny * ny;
-            if (r2 > 3.2f) continue;
-            const float sh = max_sh * std::exp(-1.55f * r2);
-            if (sh > .003f) tint(pixel(im, xx, yy), Color{0.f, 0.f, 0.f}, sh);
+int blit_rgba_asset(Image16 &im, const RgbaAsset *asset, int x, int y, int target_w, int target_h,
+                    bool contact_shadow, bool dark_bg) {
+    if (!asset || asset->width <= 0 || asset->height <= 0 || target_w <= 0 || target_h <= 0)
+        return 0;
+
+    if (contact_shadow) {
+        const float scx = x + target_w * .5f;
+        const float scy = y + target_h * .97f;
+        const float srx = std::max(2.f, target_w * .56f);
+        const float sry = std::max(1.5f, target_h * .085f);
+        const float max_sh = dark_bg ? .48f : .22f;
+        const int sx0 = std::max(0, int(std::floor(scx - srx * 1.6f)));
+        const int sx1 = std::min(int(im.width) - 1, int(std::ceil(scx + srx * 1.6f)));
+        const int sy0 = std::max(0, int(std::floor(scy - sry * 1.8f)));
+        const int sy1 = std::min(int(im.height) - 1, int(std::ceil(scy + sry * 1.8f)));
+        for (int yy = sy0; yy <= sy1; ++yy) {
+            const float ny = (yy + .5f - scy) / sry;
+            for (int xx = sx0; xx <= sx1; ++xx) {
+                const float nx = (xx + .5f - scx) / srx;
+                const float r2 = nx * nx + ny * ny;
+                if (r2 > 3.2f) continue;
+                const float sh = max_sh * std::exp(-1.55f * r2);
+                if (sh > .003f) tint(pixel(im, xx, yy), Color{0.f, 0.f, 0.f}, sh);
+            }
         }
     }
 
-    // Area-averaged (for downscaling) or bilinear (for upscaling) alpha-over compositing
-    const float scale_x = float(can->width) / float(target_w);
-    const float scale_y = float(can->height) / float(target_h);
+    const float scale_x = float(asset->width) / float(target_w);
+    const float scale_y = float(asset->height) / float(target_h);
     const bool box = scale_x >= 1.5f && scale_y >= 1.5f;
     const int dst_x0 = std::max(0, x), dst_x1 = std::min(int(im.width), x + target_w);
     const int dst_y0 = std::max(0, y), dst_y1 = std::min(int(im.height), y + target_h);
@@ -680,13 +969,13 @@ int blit_canister(Image16 &im, const CanisterRgba *can, int x, int y, int target
             const float fx = (xx - x + .5f) * scale_x;
             float r = 0, g = 0, b = 0, a = 0;
             if (box) {
-                const int ix0 = std::clamp(int(std::floor(fx - scale_x * .5f)), 0, can->width - 1);
-                const int ix1 = std::clamp(int(std::ceil(fx + scale_x * .5f)), ix0 + 1, can->width);
-                const int iy0 = std::clamp(int(std::floor(fy - scale_y * .5f)), 0, can->height - 1);
-                const int iy1 = std::clamp(int(std::ceil(fy + scale_y * .5f)), iy0 + 1, can->height);
+                const int ix0 = std::clamp(int(std::floor(fx - scale_x * .5f)), 0, asset->width - 1);
+                const int ix1 = std::clamp(int(std::ceil(fx + scale_x * .5f)), ix0 + 1, asset->width);
+                const int iy0 = std::clamp(int(std::floor(fy - scale_y * .5f)), 0, asset->height - 1);
+                const int iy1 = std::clamp(int(std::ceil(fy + scale_y * .5f)), iy0 + 1, asset->height);
                 float weight_sum = 0, rgb_w = 0;
                 for (int sy = iy0; sy < iy1; ++sy) {
-                    const uint8_t *row = &can->rgba[size_t(sy) * can->width * 4];
+                    const uint8_t *row = &asset->rgba[size_t(sy) * asset->width * 4];
                     for (int sx = ix0; sx < ix1; ++sx) {
                         const uint8_t *s = row + size_t(sx) * 4;
                         const float sa = s[3] * (1.f / 255.f);
@@ -701,16 +990,16 @@ int blit_canister(Image16 &im, const CanisterRgba *can, int x, int y, int target
                 if (weight_sum > 0.f) a /= weight_sum;
                 if (rgb_w > 1e-6f) { r /= rgb_w; g /= rgb_w; b /= rgb_w; }
             } else {
-                const float sx = std::clamp(fx - .5f, 0.f, float(can->width - 1));
-                const float sy = std::clamp(fy - .5f, 0.f, float(can->height - 1));
+                const float sx = std::clamp(fx - .5f, 0.f, float(asset->width - 1));
+                const float sy = std::clamp(fy - .5f, 0.f, float(asset->height - 1));
                 const int x0 = int(sx), y0 = int(sy);
-                const int x1 = std::min(x0 + 1, can->width - 1);
-                const int y1 = std::min(y0 + 1, can->height - 1);
+                const int x1 = std::min(x0 + 1, asset->width - 1);
+                const int y1 = std::min(y0 + 1, asset->height - 1);
                 const float tx = sx - x0, ty = sy - y0;
-                const uint8_t *p00 = &can->rgba[(size_t(y0) * can->width + x0) * 4];
-                const uint8_t *p10 = &can->rgba[(size_t(y0) * can->width + x1) * 4];
-                const uint8_t *p01 = &can->rgba[(size_t(y1) * can->width + x0) * 4];
-                const uint8_t *p11 = &can->rgba[(size_t(y1) * can->width + x1) * 4];
+                const uint8_t *p00 = &asset->rgba[(size_t(y0) * asset->width + x0) * 4];
+                const uint8_t *p10 = &asset->rgba[(size_t(y0) * asset->width + x1) * 4];
+                const uint8_t *p01 = &asset->rgba[(size_t(y1) * asset->width + x0) * 4];
+                const uint8_t *p11 = &asset->rgba[(size_t(y1) * asset->width + x1) * 4];
                 const float w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty),
                             w01 = (1 - tx) * ty, w11 = tx * ty;
                 const float a00 = p00[3] / 255.f, a10 = p10[3] / 255.f,
@@ -730,31 +1019,120 @@ int blit_canister(Image16 &im, const CanisterRgba *can, int x, int y, int target
     return target_w;
 }
 
+int blit_canister(Image16 &im, const RgbaAsset *can, int x, int y, int target_h, bool dark_bg) {
+    if (!can || can->width <= 0 || can->height <= 0 || target_h <= 0) {
+        return std::max(1, int(std::lround(target_h * .68f)));
+    }
+    const int target_w = std::max(1, int(std::lround(double(can->width) * target_h / double(can->height))));
+    return blit_rgba_asset(im, can, x, y, target_w, target_h, true, dark_bg);
+}
+
+std::pair<int, int> fit_brand_logo_box(const RgbaAsset *logo, float s, float max_w, float max_h) {
+    if (!logo || logo->width <= 0 || logo->height <= 0) return {0, 0};
+    const double aspect = double(logo->width) / double(logo->height);
+    double target_h = aspect < 1.35 ? double(s) * .062 : double(s) * .048;
+    if (max_h > 1.f) target_h = std::min(target_h, double(max_h));
+    double target_w = target_h * aspect;
+    if (max_w > 1.f && target_w > double(max_w)) {
+        target_w = double(max_w);
+        target_h = target_w / aspect;
+    }
+    return {std::max(1, int(std::lround(target_w))), std::max(1, int(std::lround(target_h)))};
+}
+
 enum class TextAlign { Left, Center, Right };
 
-float measure_ttf_width(const stbtt_fontinfo &font, std::string_view text, float scale, float tracking) {
-    float total = 0.f;
-    for (size_t i = 0; i < text.size(); ++i) {
-        int adv = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(&font, static_cast<unsigned char>(text[i]), &adv, &lsb);
-        total += adv * scale;
-        if (i + 1 < text.size()) {
-            total += stbtt_GetCodepointKernAdvance(
-                         &font, static_cast<unsigned char>(text[i]),
-                         static_cast<unsigned char>(text[i + 1])) * scale + tracking;
+std::vector<int> decode_utf8(std::string_view s) {
+    std::vector<int> cps;
+    cps.reserve(s.size());
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c0 = static_cast<unsigned char>(s[i]);
+        if (c0 < 0x80) {
+            cps.push_back(int(c0));
+            ++i;
+        } else if ((c0 >> 5) == 0x6 && i + 1 < s.size()) {
+            const int cp = ((c0 & 0x1f) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3f);
+            cps.push_back(cp);
+            i += 2;
+        } else if ((c0 >> 4) == 0xe && i + 2 < s.size()) {
+            const int cp = ((c0 & 0x0f) << 12)
+                | ((static_cast<unsigned char>(s[i + 1]) & 0x3f) << 6)
+                | (static_cast<unsigned char>(s[i + 2]) & 0x3f);
+            cps.push_back(cp);
+            i += 3;
+        } else if ((c0 >> 3) == 0x1e && i + 3 < s.size()) {
+            const int cp = ((c0 & 0x07) << 18)
+                | ((static_cast<unsigned char>(s[i + 1]) & 0x3f) << 12)
+                | ((static_cast<unsigned char>(s[i + 2]) & 0x3f) << 6)
+                | (static_cast<unsigned char>(s[i + 3]) & 0x3f);
+            cps.push_back(cp);
+            i += 4;
+        } else {
+            ++i;
         }
+    }
+    return cps;
+}
+
+struct ResolvedGlyph {
+    const stbtt_fontinfo *font = nullptr;
+    int glyph = 0;
+    float scale = 0.f;
+};
+
+ResolvedGlyph resolve_glyph(const stbtt_fontinfo *latin, const stbtt_fontinfo *cjk,
+                            float scale_latin, float scale_cjk, int cp) {
+    if (latin) {
+        const int g = stbtt_FindGlyphIndex(latin, cp);
+        if (g > 0) return {latin, g, scale_latin};
+    }
+    if (cjk) {
+        const int g = stbtt_FindGlyphIndex(cjk, cp);
+        if (g > 0) return {cjk, g, scale_cjk};
+    }
+    if (latin) return {latin, 0, scale_latin};
+    if (cjk) return {cjk, 0, scale_cjk};
+    return {};
+}
+
+float measure_utf8_width(const stbtt_fontinfo *latin, const stbtt_fontinfo *cjk,
+                         const std::vector<int> &cps, float px_height, float tracking) {
+    const float scale_latin = latin ? stbtt_ScaleForPixelHeight(latin, px_height) : 0.f;
+    const float scale_cjk = cjk ? stbtt_ScaleForPixelHeight(cjk, px_height * 1.04f) : 0.f;
+    float total = 0.f;
+    ResolvedGlyph prev{};
+    for (size_t i = 0; i < cps.size(); ++i) {
+        const int cp = cps[i];
+        ResolvedGlyph rg = resolve_glyph(latin, cjk, scale_latin, scale_cjk, cp);
+        if (rg.font) {
+            int adv = 0, lsb = 0;
+            stbtt_GetGlyphHMetrics(rg.font, rg.glyph, &adv, &lsb);
+            if (i > 0 && prev.font == rg.font) {
+                total += stbtt_GetGlyphKernAdvance(rg.font, prev.glyph, rg.glyph) * rg.scale;
+            }
+            total += adv * rg.scale;
+            if (i + 1 < cps.size()) total += tracking;
+        }
+        prev = rg;
     }
     return total;
 }
 
-void draw_card_text(Image16 &im, const stbtt_fontinfo *font, std::string_view text,
-                    float x, float y, float px_height, float tracking,
+float measure_card_text(const stbtt_fontinfo *latin, const stbtt_fontinfo *cjk,
+                        std::string_view text, float px_height, float tracking) {
+    if (text.empty() || px_height < 2.f) return 0.f;
+    if (!latin && !cjk) return .9f * (px_height * .72f) * float(text.size());
+    return measure_utf8_width(latin, cjk, decode_utf8(text), px_height, tracking);
+}
+
+void draw_card_text(Image16 &im, const stbtt_fontinfo *latin, const stbtt_fontinfo *cjk,
+                    std::string_view text, float x, float y, float px_height, float tracking,
                     const Color &col, bool bold, TextAlign align, bool bottom_anchor = false,
                     float max_width = 0.f) {
     if (text.empty() || px_height < 2.f) return;
-    if (!font) {
-        // Fallback crisp vector lettering when resources directory is not supplied (e.g. unit test).
-        const BorderPainter p(im);
+    if (!latin && !cjk) {
+        const BorderPainter p(im, int(im.width), int(im.height));
         const float h = px_height * .72f;
         const float max_w = max_width > 4.f ? max_width : float(im.width);
         const float cy_f = bottom_anchor ? y - h * .5f : y;
@@ -767,19 +1145,24 @@ void draw_card_text(Image16 &im, const stbtt_fontinfo *font, std::string_view te
         return;
     }
 
+    const std::vector<int> cps = decode_utf8(text);
+    if (cps.empty()) return;
+
     float h_eff = px_height;
-    float scale = stbtt_ScaleForPixelHeight(font, h_eff);
-    float total_w = measure_ttf_width(*font, text, scale, tracking);
+    float total_w = measure_utf8_width(latin, cjk, cps, h_eff, tracking);
     if (max_width > 4.f && total_w > max_width) {
         const float shrink = max_width / total_w;
         h_eff = std::max(6.f, h_eff * shrink);
         tracking *= shrink;
-        scale = stbtt_ScaleForPixelHeight(font, h_eff);
-        total_w = measure_ttf_width(*font, text, scale, tracking);
+        total_w = measure_utf8_width(latin, cjk, cps, h_eff, tracking);
     }
 
+    const float scale_latin = latin ? stbtt_ScaleForPixelHeight(latin, h_eff) : 0.f;
+    const float scale_cjk = cjk ? stbtt_ScaleForPixelHeight(cjk, h_eff * 1.04f) : 0.f;
+    const stbtt_fontinfo *metrics_font = latin ? latin : cjk;
+    const float metrics_scale = latin ? scale_latin : scale_cjk;
     int hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0;
-    stbtt_GetCodepointBitmapBox(font, 'H', scale, scale, &hx0, &hy0, &hx1, &hy1);
+    stbtt_GetCodepointBitmapBox(metrics_font, 'H', metrics_scale, metrics_scale, &hx0, &hy0, &hx1, &hy1);
     const float cap_h = std::max(h_eff * .68f, float(-hy0));
     const float baseline = bottom_anchor ? y : y + cap_h * .5f;
 
@@ -793,14 +1176,20 @@ void draw_card_text(Image16 &im, const stbtt_fontinfo *font, std::string_view te
     const float threshold = 128.f - bold_px * dist_scale;
     const float aa_span = std::max(2.f, 1.15f * dist_scale);
 
-    for (size_t i = 0; i < text.size(); ++i) {
-        const int cp = static_cast<unsigned char>(text[i]);
+    ResolvedGlyph prev{};
+    for (size_t i = 0; i < cps.size(); ++i) {
+        const int cp = cps[i];
+        ResolvedGlyph rg = resolve_glyph(latin, cjk, scale_latin, scale_cjk, cp);
+        if (!rg.font) continue;
+        if (i > 0 && prev.font == rg.font) {
+            pen_x += stbtt_GetGlyphKernAdvance(rg.font, prev.glyph, rg.glyph) * rg.scale;
+        }
         int adv = 0, lsb = 0;
-        stbtt_GetCodepointHMetrics(font, cp, &adv, &lsb);
-        if (cp > 32) {
+        stbtt_GetGlyphHMetrics(rg.font, rg.glyph, &adv, &lsb);
+        if (cp > 32 && rg.glyph > 0) {
             int gw = 0, gh = 0, gxoff = 0, gyoff = 0;
-            if (unsigned char *sdf = stbtt_GetCodepointSDF(
-                    font, scale, cp, pad, 128, dist_scale, &gw, &gh, &gxoff, &gyoff)) {
+            if (unsigned char *sdf = stbtt_GetGlyphSDF(
+                    rg.font, rg.scale, rg.glyph, pad, 128, dist_scale, &gw, &gh, &gxoff, &gyoff)) {
                 const int ox = int(std::lround(pen_x)) + gxoff;
                 const int oy = int(std::lround(baseline)) + gyoff;
                 for (int gy = 0; gy < gh; ++gy) {
@@ -817,170 +1206,292 @@ void draw_card_text(Image16 &im, const stbtt_fontinfo *font, std::string_view te
                 stbtt_FreeSDF(sdf, nullptr);
             }
         }
-        pen_x += adv * scale;
-        if (i + 1 < text.size()) {
-            pen_x += stbtt_GetCodepointKernAdvance(
-                         font, cp, static_cast<unsigned char>(text[i + 1])) * scale + tracking;
-        }
+        pen_x += adv * rg.scale + (i + 1 < cps.size() ? tracking : 0.f);
+        prev = rg;
     }
 }
 } // namespace
 
 void finish_film_card(Image16 &image, const FrameLayout &f, const spk::Json &edits,
                       const std::string &resources) {
+    if (!f.has_plate()) return;
+
     const std::string stock_id = edits.at("film_stock").as_string();
     const FilmCardSpec &spec = film_card_spec(stock_id);
-    const std::string date_str = today_card_date(edits);
+    const std::string date_str = resolve_card_date(edits);
     const bool landscape = f.photo_width >= f.photo_height;
     const float s = float(std::min(f.photo_width, f.photo_height));
 
+    const std::string source_make = edits.at("source_make").as_string();
+    const std::string source_model = edits.at("source_model").as_string();
+    const std::string auto_brand = detect_brand_id(source_make, source_model);
+    std::string logo_pref = edits.at("card_logo").as_string();
+    if (logo_pref.empty() || logo_pref == "auto") {
+        logo_pref = (f.plate_mode == PlateMode::Film) ? "canister" : auto_brand;
+    }
+
+    const std::string custom_device = trim_ascii(edits.at("card_device").as_string());
+    const std::string custom_params = trim_ascii(edits.at("card_params").as_string());
+    const std::string exif_device = clean_model_name(source_make, source_model);
+    const std::string exif_params = format_exif_params(edits);
+
+    std::string left_title;
+    std::string left_subtitle;
+    if (f.plate_mode == PlateMode::Film) {
+        left_title = spec.full;
+        left_subtitle = spec.sub;
+    } else if (f.plate_mode == PlateMode::Mix) {
+        left_title = !custom_device.empty() ? custom_device
+            : (!exif_device.empty() ? exif_device
+               : (logo_pref != "canister" && logo_pref != "none"
+                  ? format_brand_display(logo_pref, source_make)
+                  : spec.full));
+        const std::string base_p = !custom_params.empty() ? custom_params : exif_params;
+        left_subtitle = !base_p.empty() ? (base_p + "  ·  " + spec.full) : spec.full;
+    } else {
+        // PlateMode::Exif
+        left_title = !custom_device.empty() ? custom_device
+            : (!exif_device.empty() ? exif_device
+               : (logo_pref != "canister" && logo_pref != "none"
+                  ? format_brand_display(logo_pref, source_make)
+                  : spec.full));
+        left_subtitle = !custom_params.empty() ? custom_params
+            : (!exif_params.empty() ? exif_params : spec.full);
+    }
+
+    const bool has_custom_brand_text = edits.has("card_brand_text");
+    const std::string right_bottom = has_custom_brand_text
+        ? edits.at("card_brand_text").as_string()
+        : "SPEKTRALENS";
+
     auto &cache = card_cache();
     std::lock_guard<std::mutex> lock(cache.mutex);
-    cache.ensure_font(resources);
-    const stbtt_fontinfo *font = cache.font_ready ? &cache.font : nullptr;
-    const CanisterRgba *can = cache.canister(resources, spec.stock_id);
+    cache.ensure_fonts(resources);
+    const stbtt_fontinfo *latin = cache.font_ready ? &cache.font : nullptr;
+    const stbtt_fontinfo *cjk = cache.cjk_ready ? &cache.cjk_font : nullptr;
 
-    constexpr float kUnifiedCanisterRatio = .078f;
+    const RgbaAsset *can = nullptr;
+    const RgbaAsset *brand = nullptr;
+    if (logo_pref == "canister") {
+        can = cache.canister(resources, spec.stock_id);
+    } else if (logo_pref != "none") {
+        brand = cache.brand_logo(resources, logo_pref, f.plate_dark);
+    }
 
-    if (f.style == "film_card_white") {
-        // Subtle 1px photo edge hairline
-        draw_hairline_rect(image, f.left - 1, f.top - 1,
-                           f.left + f.photo_width, f.top + f.photo_height,
-                           Color{230 / 255.f, 228 / 255.f, 222 / 255.f}, 1.f);
+    const Color plate_bg = f.plate_dark
+        ? Color{15.f / 255.f, 15.f / 255.f, 18.f / 255.f}
+        : Color{248.f / 255.f, 247.f / 255.f, 244.f / 255.f};
+    const Color line = f.plate_dark
+        ? Color{44.f / 255.f, 44.f / 255.f, 52.f / 255.f}
+        : Color{228.f / 255.f, 226.f / 255.f, 220.f / 255.f};
+    const Color ink = f.plate_dark
+        ? Color{244.f / 255.f, 244.f / 255.f, 248.f / 255.f}
+        : Color{22.f / 255.f, 22.f / 255.f, 26.f / 255.f};
+    const Color muted = f.plate_dark
+        ? Color{162.f / 255.f, 166.f / 255.f, 178.f / 255.f}
+        : Color{98.f / 255.f, 98.f / 255.f, 106.f / 255.f};
+    const Color dim = f.plate_dark
+        ? Color{122.f / 255.f, 126.f / 255.f, 138.f / 255.f}
+        : Color{146.f / 255.f, 144.f / 255.f, 138.f / 255.f};
+    const Color acc = {240.f / 255.f, 82.f / 255.f, 61.f / 255.f};
 
-        const Color ink = {22 / 255.f, 22 / 255.f, 26 / 255.f};
-        const Color muted = {98 / 255.f, 98 / 255.f, 106 / 255.f};
-        const Color soft = {146 / 255.f, 144 / 255.f, 138 / 255.f};
-
-        const int cy = f.top + f.photo_height + f.bottom / 2;
-        const int can_h = std::max(10, int(std::lround(s * kUnifiedCanisterRatio)));
-        const int can_w = blit_canister(image, can, f.left, cy - can_h / 2, can_h, false);
-
-        const float tx = float(f.left + can_w) + s * .024f;
-        const float rx = float(f.left + f.photo_width);
-        const float gap = s * .0155f;
-        const float max_left_w = std::max(24.f, float(f.photo_width) * .60f - can_w);
-
-        draw_card_text(image, font, spec.full, tx, cy - gap,
-                       s * (landscape ? .034f : .033f), s * .0016f, ink, true,
-                       TextAlign::Left, false, max_left_w);
-        draw_card_text(image, font, spec.sub, tx, cy + gap + s * .002f,
-                       s * (landscape ? .020f : .019f), s * .0009f, muted, false,
-                       TextAlign::Left, false, max_left_w);
-
-        draw_card_text(image, font, date_str, rx, cy - gap,
-                       s * (landscape ? .023f : .022f), s * .0010f, ink, false,
-                       TextAlign::Right);
-        draw_card_text(image, font, "SPEKTRALENS", rx, cy + gap + s * .002f,
-                       s * (landscape ? .016f : .0155f), s * .0020f, soft, false,
-                       TextAlign::Right);
-    } else if (f.style == "film_card_black") {
-        const Color line = {44 / 255.f, 44 / 255.f, 52 / 255.f};
-        const Color ink = {244 / 255.f, 244 / 255.f, 248 / 255.f};
-        const Color muted = {162 / 255.f, 166 / 255.f, 178 / 255.f};
-        const Color dim = {122 / 255.f, 126 / 255.f, 138 / 255.f};
-        const Color acc = {240 / 255.f, 82 / 255.f, 61 / 255.f};
-
+    const bool sidebar = (f.style == "film_card_black" && landscape);
+    if (sidebar) {
         draw_hairline_rect(image, f.left - 1, f.top - 1,
                            f.left + f.photo_width, f.top + f.photo_height, line, 1.f);
 
-        if (landscape) {
-            const int pad = f.left;
-            const int gap_mid = std::max(4, int(std::lround(s * .036f)));
-            const int sx = f.left + f.photo_width + gap_mid;
-            const int side_w = std::max(20, int(image.width) - pad - sx);
-            const int div_x = f.left + f.photo_width + gap_mid / 2;
-            draw_line_seg(image, div_x, f.top, div_x, f.top + f.photo_height, line, 1.f);
+        const int pad = f.left;
+        const int gap_mid = std::max(4, int(std::lround(s * .036f)));
+        const int sx = f.left + f.photo_width + gap_mid;
+        const int side_w = std::max(20, int(image.width) - pad - sx);
+        const int div_x = f.left + f.photo_width + gap_mid / 2;
+        draw_line_seg(image, div_x, f.top, div_x, f.top + f.photo_height, line, 1.f);
 
-            // Top archive badge
-            const float dot_r = std::max(1.5f, s * .0045f);
-            draw_filled_circle(image, sx + dot_r, f.top + s * .010f, dot_r, acc, 1.f);
-            draw_card_text(image, font, "ARCHIVE", sx + dot_r * 2.f + s * .010f,
-                           f.top + s * .010f, s * .0165f, s * .0020f, muted, false,
-                           TextAlign::Left);
+        // Top archive/EXIF badge
+        const float dot_r = std::max(1.5f, s * .0045f);
+        draw_filled_circle(image, sx + dot_r, f.top + s * .010f, dot_r, acc, 1.f);
+        const char *badge_label = f.plate_mode == PlateMode::Film ? "ARCHIVE" : "EXIF";
+        draw_card_text(image, latin, cjk, badge_label, sx + dot_r * 2.f + s * .010f,
+                       f.top + s * .010f, s * .0165f, s * .0020f, muted, false,
+                       TextAlign::Left);
 
-            // Sleek centered canister in upper sidebar
+        int logo_bottom = f.top + int(std::lround(f.photo_height * .115f));
+        const float cx = sx + side_w * .5f;
+        if (logo_pref == "canister") {
             const int can_h = std::max(14, int(std::lround(f.photo_height * .195f)));
             const int est_w = can && can->height > 0
                 ? std::max(1, int(std::lround(double(can->width) * can_h / double(can->height))))
                 : int(std::lround(can_h * .68f));
             const int can_x = sx + (side_w - est_w) / 2;
-            const int can_y = f.top + int(std::lround(f.photo_height * .115f));
-            blit_canister(image, can, can_x, can_y, can_h, true);
+            const int can_y = logo_bottom;
+            blit_canister(image, can, can_x, can_y, can_h, f.plate_dark);
+            logo_bottom = can_y + can_h;
+        } else if (brand) {
+            auto [bw, bh] = fit_brand_logo_box(brand, s, float(side_w) * .72f, float(f.photo_height) * .14f);
+            const int bx = sx + (side_w - bw) / 2;
+            const int by = logo_bottom + int(std::lround(f.photo_height * .025f));
+            blit_rgba_asset(image, brand, bx, by, bw, bh, false, f.plate_dark);
+            logo_bottom = by + bh;
+        }
 
-            // Centered 2-line stock brand + model (auto-shrunk if long)
-            const float cx = sx + side_w * .5f;
-            const float ny = float(can_y + can_h) + f.photo_height * .050f;
-            draw_card_text(image, font, spec.brand, cx, ny,
+        const float ny = float(logo_bottom) + f.photo_height * .050f;
+        float ny_after = ny;
+        if (f.plate_mode == PlateMode::Film) {
+            draw_card_text(image, latin, cjk, spec.brand, cx, ny,
                            s * .0165f, s * .0022f, muted, false, TextAlign::Center, false,
                            float(side_w));
-            draw_card_text(image, font, spec.model, cx, ny + s * .032f,
+            draw_card_text(image, latin, cjk, spec.model, cx, ny + s * .032f,
                            s * .030f, s * .0010f, ink, true, TextAlign::Center, false,
                            float(side_w - 4));
-
-            const int div_y = int(std::lround(ny + s * .072f));
-            draw_line_seg(image, sx, div_y, sx + side_w, div_y, line, 1.f);
-
-            // 3-row fixed film spec table (ISO / TYPE / PROC)
-            const std::array<std::pair<const char *, const char *>, 3> rows = {{
-                {"ISO", spec.iso}, {"TYPE", spec.type}, {"PROC", spec.proc}
-            }};
-            float ry = float(div_y) + s * .044f;
-            const float row_step = s * .048f;
-            for (const auto &[k, v] : rows) {
-                draw_card_text(image, font, k, float(sx), ry,
-                               s * .0155f, s * .0012f, dim, false, TextAlign::Left);
-                draw_card_text(image, font, v, float(sx + side_w), ry,
-                               s * .0205f, s * .0005f, ink, false, TextAlign::Right, false,
-                               float(side_w) * .66f);
-                ry += row_step;
-            }
-
-            // Bottom pinned generation date
-            const int by = f.top + f.photo_height - 2;
-            draw_line_seg(image, sx, by - int(std::lround(s * .068f)),
-                          sx + side_w, by - int(std::lround(s * .068f)), line, 1.f);
-            draw_card_text(image, font, "GENERATED", float(sx), by - s * .038f,
-                           s * .015f, s * .0012f, dim, false, TextAlign::Left);
-            draw_card_text(image, font, date_str, float(sx), float(by - 2),
-                           s * .0215f, s * .0008f, ink, false, TextAlign::Left, true,
-                           float(side_w) * .80f);
-            draw_card_text(image, font, "SL", float(sx + side_w), float(by - 2),
-                           s * .0155f, s * .0008f, acc, true, TextAlign::Right, true);
+            ny_after = ny + s * .072f;
         } else {
-            // Portrait: bottom darkroom console with unified 7.8% canister & fine optical vernier ticks
-            const int cy = f.top + f.photo_height + f.bottom / 2 - std::max(2, int(std::lround(s * .004f)));
-            const int tick_y = int(image.height) - std::max(3, int(std::lround(s * .014f)));
-            const Color tick_col = {54 / 255.f, 54 / 255.f, 64 / 255.f};
-            for (int i = 0; i <= 20; ++i) {
-                const int tx_i = f.left + int(std::lround(double(f.photo_width) * i / 20.0));
-                const int th_i = std::max(2, int(std::lround(s * (i % 5 == 0 ? .007f : .0035f))));
-                draw_line_seg(image, tx_i, tick_y, tx_i, tick_y - th_i, tick_col, 1.f);
-            }
+            const std::string sub_top = format_brand_display(
+                logo_pref == "canister" || logo_pref == "none" ? auto_brand : logo_pref, source_make);
+            draw_card_text(image, latin, cjk, sub_top, cx, ny,
+                           s * .0165f, s * .0022f, muted, false, TextAlign::Center, false,
+                           float(side_w));
+            draw_card_text(image, latin, cjk, left_title, cx, ny + s * .032f,
+                           s * .027f, s * .0010f, ink, true, TextAlign::Center, false,
+                           float(side_w - 4));
+            ny_after = ny + s * .072f;
+        }
 
-            const int can_h = std::max(10, int(std::lround(s * kUnifiedCanisterRatio)));
-            const int can_w = blit_canister(image, can, f.left, cy - can_h / 2, can_h, true);
+        const int div_y = int(std::lround(ny_after));
+        draw_line_seg(image, sx, div_y, sx + side_w, div_y, line, 1.f);
 
-            const float tx = float(f.left + can_w) + s * .024f;
-            const float rx = float(f.left + f.photo_width);
-            const float gap = s * .0155f;
-            const float dot_r = std::max(1.5f, s * .0042f);
-            const float max_left_w = std::max(24.f, float(f.photo_width) * .60f - can_w);
+        std::vector<std::pair<std::string, std::string>> rows;
+        if (f.plate_mode == PlateMode::Film) {
+            rows = {{"ISO", spec.iso}, {"TYPE", spec.type}, {"PROC", spec.proc}};
+        } else if (!custom_params.empty()) {
+            rows = {{"EXIF", custom_params}};
+            if (f.plate_mode == PlateMode::Mix) rows.push_back({"FILM", spec.model});
+        } else {
+            const std::string fl = format_focal(edits.at("source_focal_mm").as_double(),
+                                                edits.at("source_focal_35mm").as_int());
+            const std::string ap = format_aperture(edits.at("source_aperture").as_double());
+            const std::string sh = format_shutter(edits.at("source_shutter").as_double());
+            const std::string is = format_iso(edits.at("source_iso").as_double());
+            if (!fl.empty()) rows.push_back({"FOCAL", fl});
+            if (!ap.empty()) rows.push_back({"APERTURE", ap});
+            if (!sh.empty()) rows.push_back({"SHUTTER", sh});
+            if (!is.empty()) rows.push_back({"ISO", is});
+            if (rows.empty()) rows = {{"FILM", spec.model}, {"ISO", spec.iso}, {"PROC", spec.proc}};
+            else if (f.plate_mode == PlateMode::Mix && rows.size() < 4)
+                rows.push_back({"FILM", spec.model});
+        }
 
-            draw_filled_circle(image, tx + dot_r, cy - gap, dot_r, acc, 1.f);
-            draw_card_text(image, font, spec.full, tx + dot_r * 2.f + s * .009f, cy - gap,
-                           s * .033f, s * .0014f, ink, true, TextAlign::Left, false,
-                           max_left_w - dot_r * 2.f - s * .009f);
-            draw_card_text(image, font, spec.sub, tx, cy + gap + s * .002f,
-                           s * .019f, s * .0009f, muted, false, TextAlign::Left, false,
-                           max_left_w);
+        float ry = float(div_y) + s * .040f;
+        const float row_step = s * (rows.size() >= 4 ? .042f : .048f);
+        for (const auto &[k, v] : rows) {
+            draw_card_text(image, latin, cjk, k, float(sx), ry,
+                           s * .0150f, s * .0010f, dim, false, TextAlign::Left);
+            draw_card_text(image, latin, cjk, v, float(sx + side_w), ry,
+                           s * .0195f, s * .0005f, ink, false, TextAlign::Right, false,
+                           float(side_w) * .64f);
+            ry += row_step;
+        }
 
-            draw_card_text(image, font, date_str, rx, cy - gap,
-                           s * .022f, s * .0009f, ink, false, TextAlign::Right);
-            draw_card_text(image, font, "SPEKTRALENS", rx, cy + gap + s * .002f,
-                           s * .0155f, s * .0018f, dim, false, TextAlign::Right);
+        const int by = f.top + f.photo_height - 2;
+        draw_line_seg(image, sx, by - int(std::lround(s * .068f)),
+                      sx + side_w, by - int(std::lround(s * .068f)), line, 1.f);
+        draw_card_text(image, latin, cjk, f.plate_mode == PlateMode::Film ? "GENERATED" : "CAPTURED",
+                       float(sx), by - s * .038f,
+                       s * .015f, s * .0012f, dim, false, TextAlign::Left);
+        draw_card_text(image, latin, cjk, date_str, float(sx), float(by - 2),
+                       s * .0210f, s * .0008f, ink, false, TextAlign::Left, true,
+                       float(side_w) * .76f);
+        if (!right_bottom.empty()) {
+            const std::string side_sig = has_custom_brand_text ? right_bottom : "SL";
+            draw_card_text(image, latin, cjk, side_sig, float(sx + side_w), float(by - 2),
+                           s * .0155f, s * .0008f, acc, true, TextAlign::Right, true,
+                           float(side_w) * .42f);
+        }
+        image.has_alpha = false;
+        return;
+    }
+
+    // Horizontal Bottom Plate (film_card_white, film_card_black portrait, clean_white, instant, and film strips)
+    const int plate_y0 = f.film != FilmBorder::None
+        ? f.film_height()
+        : (f.top + f.photo_height);
+    const int plate_h = int(image.height) - plate_y0;
+    if (plate_h <= 4) return;
+
+    if (f.film != FilmBorder::None) {
+        fill_solid_rect(image, 0, plate_y0, int(image.width), int(image.height), plate_bg);
+        draw_line_seg(image, 0, plate_y0, int(image.width) - 1, plate_y0, line, 1.f);
+    } else if (!f.film_card() && f.plate_dark) {
+        fill_solid_rect(image, 0, plate_y0, int(image.width), int(image.height), plate_bg);
+        draw_line_seg(image, f.left, plate_y0, f.left + f.photo_width - 1, plate_y0, line, 1.f);
+    } else if (f.style == "film_card_white" || (f.style == "clean_white" && !f.plate_dark)) {
+        draw_hairline_rect(image, f.left - 1, f.top - 1,
+                           f.left + f.photo_width, f.top + f.photo_height, line, 1.f);
+    } else if (f.style == "film_card_black") {
+        draw_hairline_rect(image, f.left - 1, f.top - 1,
+                           f.left + f.photo_width, f.top + f.photo_height, line, 1.f);
+    }
+
+    if (f.plate_dark) {
+        const int tick_y = int(image.height) - std::max(3, int(std::lround(s * .014f)));
+        const Color tick_col = {54 / 255.f, 54 / 255.f, 64 / 255.f};
+        for (int i = 0; i <= 20; ++i) {
+            const int tx_i = f.left + int(std::lround(double(f.photo_width) * i / 20.0));
+            const int th_i = std::max(2, int(std::lround(s * (i % 5 == 0 ? .007f : .0035f))));
+            draw_line_seg(image, tx_i, tick_y, tx_i, tick_y - th_i, tick_col, 1.f);
         }
     }
-    image.has_alpha = false;
+
+    const int pad_x = std::max(f.left, int(std::lround(s * .046f)));
+    const int cy = plate_y0 + plate_h / 2 - (f.plate_dark ? std::max(2, int(std::lround(s * .004f))) : 0);
+    const int max_plate_w = std::max(40, int(image.width) - 2 * pad_x);
+
+    int logo_w = 0;
+    if (logo_pref == "canister") {
+        const int can_h = std::max(10, std::min(plate_h - 6, int(std::lround(s * .078f))));
+        logo_w = blit_canister(image, can, pad_x, cy - can_h / 2, can_h, f.plate_dark);
+    } else if (brand) {
+        auto [bw, bh] = fit_brand_logo_box(brand, s, float(max_plate_w) * .18f, float(plate_h) * .56f);
+        logo_w = blit_rgba_asset(image, brand, pad_x, cy - bh / 2, bw, bh, false, f.plate_dark);
+    }
+
+    const float tx = float(pad_x + logo_w) + (logo_w > 0 ? s * .024f : 0.f);
+    const float rx = float(int(image.width) - pad_x);
+    const float gap = s * .0155f;
+
+    const float date_sz = s * (landscape ? .023f : .022f);
+    const float sig_sz = s * (landscape ? .016f : .0155f);
+    const float max_right_w = float(max_plate_w) * .34f;
+    const float w_r1 = std::min(max_right_w, measure_card_text(latin, cjk, date_str, date_sz, s * .0010f));
+    const float w_r2 = std::min(max_right_w, measure_card_text(latin, cjk, right_bottom, sig_sz, s * .0020f));
+    const float used_right_w = std::max(w_r1, w_r2);
+    const float max_left_w = std::max(24.f, rx - used_right_w - tx - s * .026f);
+
+    const bool show_dot = f.plate_dark && (logo_pref == "canister" || logo_pref == "none");
+    const float dot_r = show_dot ? std::max(1.5f, s * .0042f) : 0.f;
+    const float title_x = show_dot ? (tx + dot_r * 2.f + s * .009f) : tx;
+    const float title_y = left_subtitle.empty() ? float(cy) : (cy - gap);
+    if (show_dot) {
+        draw_filled_circle(image, tx + dot_r, title_y, dot_r, acc, 1.f);
+    }
+    draw_card_text(image, latin, cjk, left_title, title_x, title_y,
+                   s * (landscape ? .033f : .032f), s * .0014f, ink, true,
+                   TextAlign::Left, false, max_left_w - (title_x - tx));
+    if (!left_subtitle.empty()) {
+        draw_card_text(image, latin, cjk, left_subtitle, tx, cy + gap + s * .002f,
+                       s * (landscape ? .0195f : .0185f), s * .0009f, muted, false,
+                       TextAlign::Left, false, max_left_w);
+    }
+
+    const float right_y1 = right_bottom.empty() ? float(cy) : (cy - gap);
+    draw_card_text(image, latin, cjk, date_str, rx, right_y1,
+                   date_sz, s * .0010f, ink, false, TextAlign::Right, false, max_right_w);
+    if (!right_bottom.empty()) {
+        draw_card_text(image, latin, cjk, right_bottom, rx, cy + gap + s * .002f,
+                       sig_sz, s * .0020f, dim, false, TextAlign::Right, false, max_right_w);
+    }
+
+    if (f.film == FilmBorder::None) {
+        image.has_alpha = false;
+    }
 }
 } // namespace mobile

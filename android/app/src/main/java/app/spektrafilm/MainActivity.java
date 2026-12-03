@@ -211,6 +211,9 @@ public final class MainActivity extends Activity {
   private final Runnable edgeRefreshRunnable = this::pumpEdgeThumbs;
   private TextView frameCurrentStyleView;
   private View frameWidthSection, frameNumberSection, frameCaptionSection;
+  private View framePlateSection, framePlateDetailsSection, framePlateExifSection;
+  private TextView framePlateModeButton, framePlateThemeButton, framePlateLogoButton;
+  private TextView framePlateDeviceButton, framePlateParamsButton, framePlateDateButton, framePlateBrandButton;
   /** Last border-sample batch timing, surfaced in 处理诊断 so it can be read on device. */
   private volatile String edgeTiming = "边框样张：尚无记录";
 
@@ -563,6 +566,7 @@ public final class MainActivity extends Activity {
           try {
             File resources =
                 EngineResources.prepare(this, new File(getFilesDir(), "engine_267ee243_mobile_v3"));
+            EngineResources.prepareCardFont(this, new File(getFilesDir(), "card_fonts"));
             String resourceKey = android.util.Base64.encodeToString(
                 java.nio.file.Files.readAllBytes(new File(resources, ".ready").toPath()),
                 android.util.Base64.NO_WRAP)
@@ -842,6 +846,9 @@ public final class MainActivity extends Activity {
     putDefault("geo_w", 1);
     putDefault("geo_h", 1);
     putDefault("edge_style", "none");
+    putDefault("card_mode", "auto");
+    putDefault("card_theme", "auto");
+    putDefault("card_logo", "auto");
     putDefault("date_text", dateImprintText(new Date()));
     putDefault("date_corner", "bottom_right");
     putDefault("date_color", "orange");
@@ -2909,6 +2916,16 @@ public final class MainActivity extends Activity {
     frameWidthSection = null;
     frameNumberSection = null;
     frameCaptionSection = null;
+    framePlateSection = null;
+    framePlateDetailsSection = null;
+    framePlateExifSection = null;
+    framePlateModeButton = null;
+    framePlateThemeButton = null;
+    framePlateLogoButton = null;
+    framePlateDeviceButton = null;
+    framePlateParamsButton = null;
+    framePlateDateButton = null;
+    framePlateBrandButton = null;
     thumbViewsRef = new ArrayList<>();
     thumbStocksRef = new ArrayList<>();
     sliders.clear();
@@ -4212,6 +4229,210 @@ public final class MainActivity extends Activity {
     frameCaptionSection = captionSection;
     add(editor, captionSection, -1, -2);
 
+    LinearLayout plateSection = vertical();
+    gap(plateSection, 8);
+    View plateSep = new View(this);
+    plateSep.setBackgroundColor(AppStyle.DIVIDER);
+    add(plateSection, plateSep, -1, 1);
+    gap(plateSection, 12);
+    LinearLayout plateHeader = horizontal();
+    TextView plateTitle = text("信息铭牌", AppStyle.TYPE_LABEL, INK);
+    AppStyle.setTypeface(plateTitle, AppStyle.FONT_BOLD);
+    add(plateHeader, plateTitle, -2, -2);
+    TextView plateHint = text("支持所有边框 · 可选品牌与 EXIF", AppStyle.TYPE_MICRO, MUTED);
+    plateHint.setGravity(Gravity.END);
+    LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(0, -2, 1);
+    hintLp.setMarginStart(dp(8));
+    plateHeader.addView(plateHint, hintLp);
+    add(plateSection, plateHeader, -1, -2);
+    gap(plateSection, 10);
+
+    TextView modeBtn = button("", GOLD, AppStyle.CONTROL);
+    modeBtn.setTextSize(AppStyle.TYPE_LABEL);
+    modeBtn.setMinHeight(0);
+    modeBtn.setSingleLine(true);
+    modeBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    add(plateSection, modeBtn, -1, 39);
+    gap(plateSection, 10);
+    framePlateModeButton = modeBtn;
+    modeBtn.setOnClickListener(
+        v -> {
+          FrameStyle active = FrameStyle.fromId(settings.optString("edge_style"));
+          boolean isCard = active.filmCard();
+          String[] names = isCard
+              ? new String[] {"设备 EXIF 参数", "胶片型号规格", "设备 + 胶片混排"}
+              : new String[] {"关闭（仅纯边框）", "设备 EXIF 参数", "胶片型号规格", "设备 + 胶片混排"};
+          String[] ids = isCard
+              ? new String[] {"exif", "film", "mix"}
+              : new String[] {"off", "exif", "film", "mix"};
+          String eff = effectivePlateMode(active);
+          int selected = Math.max(0, Arrays.asList(ids).indexOf(eff));
+          PickerDialogs.choose(
+              this, v, "铭牌模式", names, selected,
+              PickerDialogs.Style.PLAIN, PickerDialogs.LegacyList.OPTIONS_WITH_CANCEL,
+              idx -> {
+                set("card_mode", ids[idx]);
+                syncFrameControlVisibility(FrameStyle.fromId(settings.optString("edge_style")));
+                if (panel != null) panel.post(this::updatePanelFade);
+                scheduleEdgeThumbRefresh();
+                scheduleRender();
+              });
+        });
+
+    LinearLayout plateDetails = vertical();
+    TextView themeBtn = button("", GOLD, AppStyle.CONTROL);
+    themeBtn.setTextSize(AppStyle.TYPE_LABEL);
+    themeBtn.setMinHeight(0);
+    add(plateDetails, themeBtn, -1, 39);
+    gap(plateDetails, 10);
+    framePlateThemeButton = themeBtn;
+    themeBtn.setOnClickListener(
+        v -> {
+          String[] names = {"跟随边框", "画廊暖白", "暗房纯黑"};
+          String[] ids = {"auto", "light", "dark"};
+          int selected = Math.max(0, Arrays.asList(ids).indexOf(settings.optString("card_theme", "auto")));
+          PickerDialogs.choose(
+              this, v, "铭牌底色", names, selected,
+              PickerDialogs.Style.PLAIN, PickerDialogs.LegacyList.OPTIONS_WITH_CANCEL,
+              idx -> {
+                set("card_theme", ids[idx]);
+                syncFrameControlVisibility(FrameStyle.fromId(settings.optString("edge_style")));
+                scheduleEdgeThumbRefresh();
+                scheduleRender();
+              });
+        });
+
+    TextView logoBtn = button("", GOLD, AppStyle.CONTROL);
+    logoBtn.setTextSize(AppStyle.TYPE_LABEL);
+    logoBtn.setMinHeight(0);
+    logoBtn.setSingleLine(true);
+    logoBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    add(plateDetails, logoBtn, -1, 39);
+    gap(plateDetails, 10);
+    framePlateLogoButton = logoBtn;
+    logoBtn.setOnClickListener(
+        v -> {
+          String detected = DeviceBrandPolicy.detectBrandId(
+              sourceMetadata.optString("make"), sourceMetadata.optString("model"));
+          String[] ids = DeviceBrandPolicy.brandIds();
+          String[] names = DeviceBrandPolicy.brandLabels(detected);
+          int selected = Math.max(0, Arrays.asList(ids).indexOf(settings.optString("card_logo", "auto")));
+          PickerDialogs.choose(
+              this, v, "品牌 Logo", names, selected,
+              PickerDialogs.Style.PLAIN, PickerDialogs.LegacyList.OPTIONS_WITH_CANCEL,
+              idx -> {
+                set("card_logo", ids[idx]);
+                syncFrameControlVisibility(FrameStyle.fromId(settings.optString("edge_style")));
+                scheduleEdgeThumbRefresh();
+                scheduleRender();
+              });
+        });
+
+    LinearLayout exifSection = vertical();
+    TextView deviceBtn = button("", INK, AppStyle.CONTROL);
+    deviceBtn.setTextSize(AppStyle.TYPE_LABEL);
+    deviceBtn.setMinHeight(0);
+    deviceBtn.setSingleLine(true);
+    deviceBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    add(exifSection, deviceBtn, -1, 39);
+    gap(exifSection, 10);
+    framePlateDeviceButton = deviceBtn;
+    deviceBtn.setOnClickListener(
+        v -> {
+          String current = settings.optString("card_device", "");
+          if (current.isEmpty()) current = resolvedAutoDeviceName();
+          PickerDialogs.editCardText(
+              this, v, "设备名称（第一行加粗）",
+              "支持英文、中文、数字；留空保存则恢复自动读取 EXIF", 36, current,
+              val -> {
+                if (val.isEmpty()) settings.remove("card_device");
+                else set("card_device", val);
+                syncFrameControlVisibility(FrameStyle.fromId(settings.optString("edge_style")));
+                scheduleEdgeThumbRefresh();
+                scheduleRender();
+              });
+        });
+
+    TextView paramsBtn = button("", INK, AppStyle.CONTROL);
+    paramsBtn.setTextSize(AppStyle.TYPE_LABEL);
+    paramsBtn.setMinHeight(0);
+    paramsBtn.setSingleLine(true);
+    paramsBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    add(exifSection, paramsBtn, -1, 39);
+    gap(exifSection, 10);
+    framePlateParamsButton = paramsBtn;
+    paramsBtn.setOnClickListener(
+        v -> {
+          String current = settings.optString("card_params", "");
+          if (current.isEmpty()) current = resolvedAutoShootingParams();
+          PickerDialogs.editCardText(
+              this, v, "拍摄参数（第二行浅灰）",
+              "如 35mm  f/1.8  1/250s  ISO 100；留空恢复自动 EXIF", 48, current,
+              val -> {
+                if (val.isEmpty()) settings.remove("card_params");
+                else set("card_params", val);
+                syncFrameControlVisibility(FrameStyle.fromId(settings.optString("edge_style")));
+                scheduleEdgeThumbRefresh();
+                scheduleRender();
+              });
+        });
+    framePlateExifSection = exifSection;
+    add(plateDetails, exifSection, -1, -2);
+
+    TextView cardDateBtn = button("", INK, AppStyle.CONTROL);
+    cardDateBtn.setTextSize(AppStyle.TYPE_LABEL);
+    cardDateBtn.setMinHeight(0);
+    cardDateBtn.setSingleLine(true);
+    cardDateBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    add(plateDetails, cardDateBtn, -1, 39);
+    gap(plateDetails, 10);
+    framePlateDateButton = cardDateBtn;
+    cardDateBtn.setOnClickListener(
+        v -> {
+          String current = settings.has("card_date")
+              ? settings.optString("card_date")
+              : resolvedAutoCardDate();
+          PickerDialogs.editCardText(
+              this, v, "卡片日期（右侧第一行）",
+              "默认读取原片拍摄日期；留空保存则恢复自动", 24, current,
+              val -> {
+                if (val.isEmpty()) settings.remove("card_date");
+                else set("card_date", val);
+                syncFrameControlVisibility(FrameStyle.fromId(settings.optString("edge_style")));
+                scheduleEdgeThumbRefresh();
+                scheduleRender();
+              });
+        });
+
+    TextView cardBrandBtn = button("", INK, AppStyle.CONTROL);
+    cardBrandBtn.setTextSize(AppStyle.TYPE_LABEL);
+    cardBrandBtn.setMinHeight(0);
+    cardBrandBtn.setSingleLine(true);
+    cardBrandBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    add(plateDetails, cardBrandBtn, -1, 39);
+    gap(plateDetails, 10);
+    framePlateBrandButton = cardBrandBtn;
+    cardBrandBtn.setOnClickListener(
+        v -> {
+          String current = settings.has("card_brand_text")
+              ? settings.optString("card_brand_text")
+              : "SPEKTRALENS";
+          PickerDialogs.editCardText(
+              this, v, "右侧署名（右侧第二行）",
+              "支持中英文、符号；留空保存则隐藏该行", 28, current,
+              val -> {
+                set("card_brand_text", val);
+                syncFrameControlVisibility(FrameStyle.fromId(settings.optString("edge_style")));
+                scheduleEdgeThumbRefresh();
+                scheduleRender();
+              });
+        });
+
+    framePlateDetailsSection = plateDetails;
+    add(plateSection, plateDetails, -1, -2);
+    framePlateSection = plateSection;
+    add(editor, plateSection, -1, -2);
+
     syncFrameControlVisibility(style);
 
     gap(editor, 10);
@@ -4259,7 +4480,50 @@ public final class MainActivity extends Activity {
     slider(editor, "date_intensity", "日期亮度", .1, 2, .05, " ×");
   }
 
+  private String effectivePlateMode(FrameStyle style) {
+    if (style == FrameStyle.NONE) return "off";
+    String raw = settings.optString("card_mode", "auto");
+    if ("exif".equals(raw) || "film".equals(raw) || "mix".equals(raw)) return raw;
+    if ("off".equals(raw)) return style.filmCard() ? "film" : "off";
+    if (!style.filmCard()) return "off";
+    String logo = settings.optString("card_logo", "auto");
+    boolean hasDevice = !settings.optString("card_device", "").isEmpty()
+        || !sourceMetadata.optString("model", "").isEmpty()
+        || !sourceMetadata.optString("make", "").isEmpty()
+        || (!logo.isEmpty() && !"auto".equals(logo) && !"canister".equals(logo));
+    return hasDevice ? "exif" : "film";
+  }
+
+  private String resolvedAutoDeviceName() {
+    String dev = DeviceBrandPolicy.formatDeviceName(
+        sourceMetadata.optString("make"), sourceMetadata.optString("model"));
+    if (!dev.isEmpty()) return dev;
+    String logo = settings.optString("card_logo", "auto");
+    if (!"auto".equals(logo) && !"canister".equals(logo) && !"none".equals(logo)) {
+      String b = DeviceBrandPolicy.brandShortName(logo);
+      if (!b.isEmpty()) return b;
+    }
+    return "";
+  }
+
+  private String resolvedAutoShootingParams() {
+    return DeviceBrandPolicy.formatShootingParams(
+        sourceMetadata.optDouble("focal_mm", 0),
+        sourceMetadata.optInt("focal_35mm", 0),
+        sourceMetadata.optDouble("aperture", 0),
+        sourceMetadata.optDouble("shutter", 0),
+        sourceMetadata.optDouble("iso", 0));
+  }
+
+  private String resolvedAutoCardDate() {
+    long ts = sourceMetadata.optLong("timestamp", 0);
+    Date date = ts > 0 ? new Date(ts) : new Date();
+    return new SimpleDateFormat("yyyy.MM.dd", Locale.US).format(date);
+  }
+
   private void syncFrameControlVisibility(FrameStyle style) {
+    String plateMode = effectivePlateMode(style);
+    boolean plateOn = !"off".equals(plateMode);
     boolean resizable = style != FrameStyle.NONE && !style.filmCard();
     if (frameWidthSection != null) {
       frameWidthSection.setVisibility(resizable ? View.VISIBLE : View.GONE);
@@ -4268,7 +4532,62 @@ public final class MainActivity extends Activity {
       frameNumberSection.setVisibility(style.film() ? View.VISIBLE : View.GONE);
     }
     if (frameCaptionSection != null) {
-      frameCaptionSection.setVisibility(style == FrameStyle.INSTANT ? View.VISIBLE : View.GONE);
+      frameCaptionSection.setVisibility(
+          style == FrameStyle.INSTANT && !plateOn ? View.VISIBLE : View.GONE);
+    }
+    if (framePlateSection != null) {
+      framePlateSection.setVisibility(style != FrameStyle.NONE ? View.VISIBLE : View.GONE);
+    }
+    if (framePlateModeButton != null) {
+      String modeLabel = switch (plateMode) {
+        case "exif" -> "设备 EXIF 参数";
+        case "film" -> "胶片型号规格";
+        case "mix" -> "设备 + 胶片混排";
+        default -> "关闭（仅纯边框）";
+      };
+      framePlateModeButton.setText("铭牌模式   " + modeLabel);
+    }
+    if (framePlateDetailsSection != null) {
+      framePlateDetailsSection.setVisibility(plateOn ? View.VISIBLE : View.GONE);
+    }
+    if (framePlateThemeButton != null) {
+      String theme = settings.optString("card_theme", "auto");
+      String themeLabel = "dark".equals(theme) ? "暗房纯黑" : ("light".equals(theme) ? "画廊暖白" : "跟随边框");
+      framePlateThemeButton.setText("铭牌底色   " + themeLabel);
+    }
+    if (framePlateLogoButton != null) {
+      String detected = DeviceBrandPolicy.detectBrandId(
+          sourceMetadata.optString("make"), sourceMetadata.optString("model"));
+      String logo = settings.optString("card_logo", "auto");
+      if ("auto".equals(logo) && "film".equals(plateMode)) {
+        framePlateLogoButton.setText("品牌 Logo   自动 · 胶卷暗盒");
+      } else {
+        framePlateLogoButton.setText("品牌 Logo   " + DeviceBrandPolicy.brandLabel(logo, detected));
+      }
+    }
+    if (framePlateExifSection != null) {
+      boolean showExif = "exif".equals(plateMode) || "mix".equals(plateMode);
+      framePlateExifSection.setVisibility(showExif ? View.VISIBLE : View.GONE);
+    }
+    if (framePlateDeviceButton != null) {
+      String custom = settings.optString("card_device", "");
+      String autoDev = resolvedAutoDeviceName();
+      framePlateDeviceButton.setText(
+          "设备名称   " + (!custom.isEmpty() ? custom : (!autoDev.isEmpty() ? autoDev : "未检测到（点此填写）")));
+    }
+    if (framePlateParamsButton != null) {
+      String custom = settings.optString("card_params", "");
+      String autoParams = resolvedAutoShootingParams();
+      framePlateParamsButton.setText(
+          "拍摄参数   " + (!custom.isEmpty() ? custom : (!autoParams.isEmpty() ? autoParams : "自动（无 EXIF 时显示胶片名）")));
+    }
+    if (framePlateDateButton != null) {
+      String d = settings.has("card_date") ? settings.optString("card_date") : resolvedAutoCardDate();
+      framePlateDateButton.setText("卡片日期   " + d);
+    }
+    if (framePlateBrandButton != null) {
+      String b = settings.has("card_brand_text") ? settings.optString("card_brand_text") : "SPEKTRALENS";
+      framePlateBrandButton.setText("右侧署名   " + (b.isEmpty() ? "已隐藏（点此编辑）" : b));
     }
   }
 
@@ -5027,12 +5346,20 @@ public final class MainActivity extends Activity {
     String[] passthrough = {
       "film_stock",
       "film_label",
-      "card_brand",
-      "card_model",
-      "card_full",
-      "brand_name",
-      "brand_mark",
+      "card_mode",
+      "card_theme",
+      "card_logo",
+      "card_device",
+      "card_params",
+      "card_brand_text",
       "card_date",
+      "source_make",
+      "source_model",
+      "source_iso",
+      "source_aperture",
+      "source_shutter",
+      "source_focal_mm",
+      "source_focal_35mm",
       "source_datetime"
     };
     for (String k : passthrough) {
@@ -5090,7 +5417,7 @@ public final class MainActivity extends Activity {
     return photoKey
         + "-"
         + ThumbnailDiskCache.key(
-            "edge-v4",
+            "edge-v5",
             file.getAbsolutePath(),
             Long.toString(file.length()),
             Long.toString(file.lastModified()),
@@ -5120,6 +5447,13 @@ public final class MainActivity extends Activity {
     copy.remove("edge_amount");
     copy.remove("edge_frame_number");
     copy.remove("edge_caption");
+    copy.remove("card_mode");
+    copy.remove("card_theme");
+    copy.remove("card_logo");
+    copy.remove("card_device");
+    copy.remove("card_params");
+    copy.remove("card_brand_text");
+    copy.remove("card_date");
     copy.remove("date_enabled");
     copy.remove("date_text");
     copy.remove("date_corner");
@@ -5142,7 +5476,21 @@ public final class MainActivity extends Activity {
     String fingerprint =
         edgeBaseFingerprint()
             + "|edge_amount="
-            + String.format(Locale.US, "%.1f", settings.optDouble("edge_amount", 6.0));
+            + String.format(Locale.US, "%.1f", settings.optDouble("edge_amount", 6.0))
+            + "|plate="
+            + settings.optString("card_mode", "auto")
+            + ":"
+            + settings.optString("card_theme", "auto")
+            + ":"
+            + settings.optString("card_logo", "auto")
+            + ":"
+            + settings.optString("card_device", "")
+            + ":"
+            + settings.optString("card_params", "")
+            + ":"
+            + (settings.has("card_brand_text") ? settings.optString("card_brand_text") : "SPEKTRALENS")
+            + ":"
+            + settings.optString("card_date", "");
     if (usesFixedLightLeak(settings))
       fingerprint += "|" + lightLeakUiMode(settings) + "|" + lightLeakPlacement(settings);
     return fingerprint;
@@ -5966,7 +6314,7 @@ public final class MainActivity extends Activity {
         j.put(LIGHT_LEAK_PLACEMENT, lightLeakPlacement(recipe));
       }
       j.put("film_label", stock == null ? "" : shortName(stock.name));
-      j.put("card_date", new SimpleDateFormat("yyyy.MM.dd", Locale.US).format(new Date()));
+      if (recipe.has("card_date")) j.put("card_date", recipe.optString("card_date"));
       JSONObject source = metadata == null ? new JSONObject() : metadata;
       j.put("source_make", source.optString("make"));
       j.put("source_model", source.optString("model"));

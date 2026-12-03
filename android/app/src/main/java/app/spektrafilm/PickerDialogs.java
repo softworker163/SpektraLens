@@ -167,6 +167,63 @@ final class PickerDialogs {
     picker.show(input);
   }
 
+  static void editCardText(
+      Activity activity, View anchor, String title, String hint, int limit, String value,
+      Consumer<String> onApply) {
+    PickerDialogs picker = new PickerDialogs(activity, anchor, true);
+    picker.setTitle(title);
+    picker.content.setPadding(picker.dp(20), picker.dp(4), picker.dp(20), picker.dp(10));
+
+    EditText input = new EditText(activity);
+    input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+    input.setSingleLine(true);
+    AppStyle.field(input);
+    input.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+    input.setMinHeight(picker.dp(48));
+    input.setText(value == null ? "" : value);
+    input.setSelection(input.length());
+    input.setFilters(new InputFilter[] {new InputFilter.LengthFilter(limit)});
+    input.setId(View.generateViewId());
+    picker.titleView.setLabelFor(input.getId());
+    picker.content.addView(input, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+    LinearLayout notes = new LinearLayout(activity);
+    notes.setBaselineAligned(false);
+    notes.setPadding(0, picker.dp(7), 0, 0);
+    TextView help = picker.text(hint, AppStyle.TYPE_LABEL, AppStyle.MUTED, AppStyle.FONT_REGULAR);
+    notes.addView(help, new LinearLayout.LayoutParams(0, WRAP, 1));
+    TextView count = picker.text("", AppStyle.TYPE_LABEL, AppStyle.MUTED, AppStyle.FONT_MEDIUM);
+    AppStyle.setNumericTypeface(count);
+    LinearLayout.LayoutParams countParams = new LinearLayout.LayoutParams(WRAP, WRAP);
+    countParams.setMarginStart(picker.dp(8));
+    notes.addView(count, countParams);
+    picker.content.addView(notes, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+    Runnable updateCount = () -> count.setText(
+        String.format(Locale.getDefault(), "%d / %d", input.length(), limit));
+    updateCount.run();
+    input.addTextChangedListener(new TextWatcher() {
+      @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+      @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+      @Override public void afterTextChanged(Editable editable) { updateCount.run(); }
+    });
+
+    Runnable apply = () -> {
+      String entered = input.getText().toString().replace('\n', ' ').replace('\r', ' ').trim();
+      if (entered.length() > limit) entered = entered.substring(0, limit);
+      picker.dialog.dismiss();
+      onApply.accept(entered);
+    };
+    picker.addAction("取消", false, picker.dialog::dismiss);
+    picker.addAction("应用", true, apply);
+    input.setOnEditorActionListener((field, action, event) -> {
+      if (action != EditorInfo.IME_ACTION_DONE) return false;
+      apply.run();
+      return true;
+    });
+    picker.show(input);
+  }
+
   static void licenses(Activity activity, View anchor, String[] names, Function<String, String> read) {
     PickerDialogs picker = new PickerDialogs(activity, anchor, false);
     picker.setTitle(("许可与署名"));

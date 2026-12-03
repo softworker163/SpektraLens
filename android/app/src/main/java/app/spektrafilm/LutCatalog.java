@@ -59,6 +59,16 @@ final class LutCatalog {
 
   private LutCatalog() {}
 
+  static String readUtf8(InputStream input) throws IOException {
+    ByteArrayOutputStream rawOut = new ByteArrayOutputStream();
+    byte[] buf = new byte[16384];
+    int read;
+    while ((read = input.read(buf)) != -1) {
+      rawOut.write(buf, 0, read);
+    }
+    return new String(rawOut.toByteArray(), StandardCharsets.UTF_8);
+  }
+
   static CubeValidation parseAndValidateCube(InputStream input, String fallbackTitle)
       throws IOException {
     ByteArrayOutputStream rawOut = new ByteArrayOutputStream();
@@ -163,8 +173,12 @@ final class LutCatalog {
 
   static List<LutEntry> listAll(File builtinLutDir, File userLutDir) {
     List<LutEntry> all = new ArrayList<>();
-    all.addAll(readCatalogFile(new File(userLutDir, "catalog.json"), true));
-    all.addAll(readCatalogFile(new File(builtinLutDir, "catalog.json"), false));
+    if (userLutDir != null) {
+      all.addAll(readCatalogFile(new File(userLutDir, "catalog.json"), true));
+    }
+    if (builtinLutDir != null) {
+      all.addAll(readCatalogFile(new File(builtinLutDir, "catalog.json"), false));
+    }
     return all;
   }
 
@@ -257,7 +271,7 @@ final class LutCatalog {
   static List<LutEntry> readCatalogFile(File file, boolean userImported) {
     if (file == null || !file.isFile()) return Collections.emptyList();
     try {
-      String text = Files.readString(file.toPath(), StandardCharsets.UTF_8);
+      String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
       return parseCatalogJson(text, userImported);
     } catch (Exception ignored) {
       return Collections.emptyList();
@@ -282,7 +296,7 @@ final class LutCatalog {
     }
     sb.append("]\n");
     File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
-    Files.writeString(tmp.toPath(), sb.toString(), StandardCharsets.UTF_8);
+    Files.write(tmp.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
     Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
   }
 

@@ -4017,7 +4017,7 @@ public final class MainActivity extends Activity {
     }
     if (!hasBuiltin) {
       try (InputStream in = getAssets().open("engine/luts/catalog.json")) {
-        String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        String text = LutCatalog.readUtf8(in);
         List<LutCatalog.LutEntry> fallback = LutCatalog.parseCatalogJson(text, false);
         entries.addAll(fallback);
       } catch (IOException ignored) {

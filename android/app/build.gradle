@@ -35,8 +35,8 @@ android {
         applicationId testBuild ? 'app.spektrafilm.test' : 'app.spektrafilm'
         minSdk 29
         targetSdk 35
-        versionCode 37
-        versionName '0.6.5'
+        versionCode 38
+        versionName '0.6.6'
         if (testBuild) versionNameSuffix '-test'
         manifestPlaceholders = [
             appLabel: testBuild ? 'SpektraLens Test' : '@string/app_name'

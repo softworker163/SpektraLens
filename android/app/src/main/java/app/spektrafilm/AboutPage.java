@@ -19,9 +19,7 @@ import android.widget.TextView;
 @SuppressLint(
     "ViewConstructor") // Programmatic page with required host actions; never XML-inflated.
 final class AboutPage extends LinearLayout {
-  static final String PROJECT_URL = "https://github.com/softworker163/SpektraLens";
   static final String ENGINE_URL = "https://github.com/JamesQiu2005/SpektraLab";
-  static final String AUTHOR_URL = "https://xhslink.cn/o/AIvtVWQhXyF";
 
   private final Activity activity;
   private final Runnable close, licenses, sponsor;
@@ -179,11 +177,7 @@ final class AboutPage extends LinearLayout {
 
     sectionLabel(content, "更多");
     LinearLayout links = card();
-    linkRow(links, "项目地址", "github.com/softworker163/SpektraLens", () -> open(PROJECT_URL));
-    divider(links);
     linkRow(links, "内核地址", "github.com/JamesQiu2005/SpektraLab", () -> open(ENGINE_URL));
-    divider(links);
-    linkRow(links, "作者小红书", "在小红书查看作者主页", () -> open(AUTHOR_URL));
     divider(links);
     linkRow(links, "免责声明", "使用说明、隐私与开源致谢", this::openStatement);
     content.addView(links, new LayoutParams(-1, -2));
@@ -248,7 +242,7 @@ final class AboutPage extends LinearLayout {
         "打开应用时会在后台检查版本，也可手动检查更新。网络仅用于获取更新清单与下载更新包，"
             + "照片始终在本机处理。更新清单来自本项目的固定 GitHub Release 地址，"
             + "APK 通过 HTTPS 下载并在安装前校验 SHA-256；安装仍需系统授权和你的确认，不会静默安装。\n\n"
-            + "项目地址、内核地址和作者主页通过系统浏览器或对应应用打开，外部服务的数据处理方式以其自身说明为准。");
+            + "内核地址通过系统浏览器打开，外部服务的数据处理方式以其自身说明为准。");
     statementSection(
         content,
         4,

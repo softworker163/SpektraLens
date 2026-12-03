@@ -399,7 +399,7 @@ std::string format_brand_display(std::string_view brand_id, std::string_view raw
     return cleaned.empty() ? "SPEKTRALENS" : to_upper_ascii(cleaned);
 }
 
-std::string clean_model_name(std::string_view make, std::string_view model) {
+std::string clean_model_name(std::string_view make, std::string_view model, bool include_brand = true) {
     std::string mk = trim_ascii(make);
     std::string md = trim_ascii(model);
     if (md.empty() && mk.empty()) return "";
@@ -436,8 +436,8 @@ std::string clean_model_name(std::string_view make, std::string_view model) {
     const std::string md_lo = to_lower_ascii(md);
     for (std::string_view prefix : {"nikon corporation ", "nikon ", "canon ", "sony ", "fujifilm ",
                                     "leica camera ag ", "leica ", "hasselblad ", "ricoh imaging company, ltd. ",
-                                    "ricoh ", "om digital solutions ", "olympus corporation ", "olympus ",
-                                    "panasonic ", "pentax ", "sigma ", "samsung ", "apple ", "xiaomi ",
+                                    "ricoh ", "om digital solutions ", "om system ", "olympus corporation ", "olympus ",
+                                    "panasonic ", "lumix ", "pentax ", "sigma ", "samsung ", "apple ", "xiaomi ",
                                     "huawei ", "oppo ", "vivo ", "google "}) {
         if (md_lo.rfind(prefix, 0) == 0) {
             md_clean = trim_ascii(md.substr(prefix.size()));
@@ -445,6 +445,7 @@ std::string clean_model_name(std::string_view make, std::string_view model) {
         }
     }
     if (md_clean.empty()) return brand;
+    if (!include_brand) return md_clean;
     if (bid == "spektra" && mk.empty()) return md_clean;
     if (contains_ci(md_clean, brand)) return md_clean;
     return brand + " " + md_clean;
@@ -1232,7 +1233,10 @@ void finish_film_card(Image16 &image, const FrameLayout &f, const spk::Json &edi
 
     const std::string custom_device = trim_ascii(edits.at("card_device").as_string());
     const std::string custom_params = trim_ascii(edits.at("card_params").as_string());
-    const std::string exif_device = clean_model_name(source_make, source_model);
+    const bool include_brand_in_title =
+        (logo_pref == "canister" || logo_pref == "none" || logo_pref == "spektra");
+    const std::string exif_device =
+        clean_model_name(source_make, source_model, include_brand_in_title);
     const std::string exif_params = format_exif_params(edits);
 
     std::string left_title;

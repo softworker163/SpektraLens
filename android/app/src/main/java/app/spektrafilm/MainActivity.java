@@ -4495,10 +4495,10 @@ public final class MainActivity extends Activity {
   }
 
   private String resolvedAutoDeviceName() {
-    String dev = DeviceBrandPolicy.formatDeviceName(
-        sourceMetadata.optString("make"), sourceMetadata.optString("model"));
-    if (!dev.isEmpty()) return dev;
     String logo = settings.optString("card_logo", "auto");
+    String dev = DeviceBrandPolicy.formatDeviceNameForLogo(
+        sourceMetadata.optString("make"), sourceMetadata.optString("model"), logo);
+    if (!dev.isEmpty()) return dev;
     if (!"auto".equals(logo) && !"canister".equals(logo) && !"none".equals(logo)) {
       String b = DeviceBrandPolicy.brandShortName(logo);
       if (!b.isEmpty()) return b;

@@ -15,6 +15,23 @@ public final class DeviceBrandPolicyTest {
     assertEq("SONY α7 IV", DeviceBrandPolicy.formatDeviceName("SONY", "ILCE-7M4"));
     assertEq("Apple iPhone 16 Pro", DeviceBrandPolicy.formatDeviceName("Apple", "iPhone 16 Pro"));
 
+    assertEq("Galaxy S24 Ultra",
+        DeviceBrandPolicy.formatDeviceNameForLogo("samsung", "SM-S9280", "auto"));
+    assertEq("Z f",
+        DeviceBrandPolicy.formatDeviceNameForLogo("NIKON CORPORATION", "NIKON Z f", "auto"));
+    assertEq("α7 IV",
+        DeviceBrandPolicy.formatDeviceNameForLogo("SONY", "ILCE-7M4", "sony"));
+    assertEq("iPhone 16 Pro",
+        DeviceBrandPolicy.formatDeviceNameForLogo("Apple", "iPhone 16 Pro", "auto"));
+    assertEq("M11",
+        DeviceBrandPolicy.formatDeviceNameForLogo("Leica Camera AG", "LEICA M11", "leica"));
+    assertEq("NIKON Z f",
+        DeviceBrandPolicy.formatDeviceNameForLogo("NIKON CORPORATION", "NIKON Z f", "none"));
+    assertEq("SAMSUNG Galaxy S24 Ultra",
+        DeviceBrandPolicy.formatDeviceNameForLogo("samsung", "SM-S9280", "canister"));
+    assertEq("DJI FC8482",
+        DeviceBrandPolicy.formatDeviceNameForLogo("DJI", "FC8482", "auto"));
+
     assertEq("23mm  f/1.7  1/250s  ISO 50",
         DeviceBrandPolicy.formatShootingParams(6.3, 23, 1.7, 0.004, 50));
     assertEq("50mm  f/2  2s  ISO 400",

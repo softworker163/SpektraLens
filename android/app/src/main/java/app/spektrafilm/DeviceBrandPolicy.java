@@ -34,8 +34,8 @@ final class DeviceBrandPolicy {
   private static final String[] REDUNDANT_PREFIXES = {
     "nikon corporation ", "nikon ", "canon ", "sony ", "fujifilm ",
     "leica camera ag ", "leica ", "hasselblad ", "ricoh imaging company, ltd. ",
-    "ricoh ", "om digital solutions ", "olympus corporation ", "olympus ",
-    "panasonic ", "pentax ", "sigma ", "samsung ", "apple ", "xiaomi ",
+    "ricoh ", "om digital solutions ", "om system ", "olympus corporation ", "olympus ",
+    "panasonic ", "lumix ", "pentax ", "sigma ", "samsung ", "apple ", "xiaomi ",
     "huawei ", "oppo ", "vivo ", "google "
   };
 
@@ -119,6 +119,20 @@ final class DeviceBrandPolicy {
   }
 
   static String formatDeviceName(String make, String model) {
+    return formatDeviceName(make, model, true);
+  }
+
+  static String formatDeviceNameForLogo(String make, String model, String logoPref) {
+    String resolvedLogo = (logoPref == null || logoPref.isEmpty() || "auto".equals(logoPref))
+        ? detectBrandId(make, model)
+        : logoPref;
+    boolean includeBrand = "canister".equals(resolvedLogo)
+        || "none".equals(resolvedLogo)
+        || "spektra".equals(resolvedLogo);
+    return formatDeviceName(make, model, includeBrand);
+  }
+
+  static String formatDeviceName(String make, String model, boolean includeBrand) {
     String mk = make == null ? "" : make.trim();
     String md = model == null ? "" : model.trim();
     if (md.isEmpty() && mk.isEmpty()) return "";
@@ -159,6 +173,7 @@ final class DeviceBrandPolicy {
       }
     }
     if (mdClean.isEmpty()) return brand;
+    if (!includeBrand) return mdClean;
     if ("spektra".equals(bid) && mk.isEmpty()) return mdClean;
     if (mdClean.toLowerCase(Locale.ROOT).contains(brand.toLowerCase(Locale.ROOT))) return mdClean;
     return brand + " " + mdClean;

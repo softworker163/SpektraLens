@@ -122,9 +122,8 @@ jobs:
           if not custom_notes:
               custom_notes = (
                   f"## SpektraLens v{version}\n"
-                  "- 全新边框「信息铭牌」系统：适用于全部 10 款边框（白卡/黑卡/留边/拍立得/135/120/4×5）。\n"
-                  "- 内置 19 大相机与手机品牌自适应 Logo（Nikon/Canon/Sony/Fujifilm/Leica/Hasselblad/Samsung/Apple/Xiaomi/Huawei/OPPO/vivo 等），支持按 EXIF 自动识别或手动切换。\n"
-                  "- 支持自动识别并格式化设备型号、焦距/光圈/快门/ISO 与原片拍摄日期，设备名、参数、日期与右侧署名均支持中英文自由编辑或隐藏。\n"
+                  "- 优化边框「信息铭牌」左侧设备名称显示：当已显示相机/手机品牌 Logo 时，自动去掉重复的品牌前缀（如仅保留 `Galaxy S24 Ultra`、`Z f`、`α7 IV`、`iPhone 16 Pro`），视觉更简洁。\n"
+                  "- 当切换为「不显示 Logo」「胶卷暗盒」或无品牌标识时，自动保留「品牌 + 型号」全称。\n"
                   "- 同签名版本可直接应用内覆盖升级，完整保留图库、收藏、观片台与修图记录。"
               )
 

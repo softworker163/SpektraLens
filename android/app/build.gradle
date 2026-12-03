@@ -35,8 +35,8 @@ android {
         applicationId testBuild ? 'app.spektrafilm.test' : 'app.spektrafilm'
         minSdk 29
         targetSdk 35
-        versionCode 40
-        versionName '0.6.8'
+        versionCode 41
+        versionName '0.6.9'
         if (testBuild) versionNameSuffix '-test'
         manifestPlaceholders = [
             appLabel: testBuild ? 'SpektraLens Test' : '@string/app_name'
@@ -271,6 +271,23 @@ tasks.register('testDeviceBrandPolicy', JavaExec) {
     mainClass = 'app.spektrafilm.DeviceBrandPolicyTest'
 }
 tasks.named('check').configure { dependsOn 'testDeviceBrandPolicy' }
+
+def lutCatalogTestClasses = layout.buildDirectory.dir('lut-catalog-tests')
+tasks.register('compileLutCatalogTests', JavaCompile) {
+    source 'src/main/java/app/spektrafilm/LutCatalog.java',
+            'src/test/java/app/spektrafilm/LutCatalogTest.java'
+    classpath = files()
+    destinationDirectory = lutCatalogTestClasses
+    sourceCompatibility = '17'
+    targetCompatibility = '17'
+    options.encoding = 'UTF-8'
+}
+tasks.register('testLutCatalog', JavaExec) {
+    dependsOn 'compileLutCatalogTests'
+    classpath = files(lutCatalogTestClasses)
+    mainClass = 'app.spektrafilm.LutCatalogTest'
+}
+tasks.named('check').configure { dependsOn 'testLutCatalog' }
 
 gradle.taskGraph.whenReady { graph ->
     if (graph.allTasks.any { it.name.toLowerCase().contains('release') }

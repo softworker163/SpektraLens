@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
   }
   private static final int MAX_BATCH_IMPORT = 20;
   private static final int REQUEST_IMPORT_FILES = 42;
+  private static final int REQUEST_IMPORT_LUT = 43;
   private static final PathInterpolator EDITOR_EASING = new PathInterpolator(.2f, 0f, 0f, 1f);
   private static final int GALLERY_WARM_COUNT = 9;
   private static final long GALLERY_CACHE_BYTES = 24L * 1024 * 1024;
@@ -284,6 +285,8 @@ public final class MainActivity extends Activity {
   private String engineBootStage = "连接计算进程";
   private boolean bootStateReading;
   private volatile Bitmap openedSource;
+  private volatile boolean openedBypassSpectral;
+  private volatile String engineResourcesPath = "";
   /** Source currently opened at gallery resolution, so one stock batch pays for one open. */
   private volatile Bitmap thumbSource;
   private volatile boolean editorSourceLoading;
@@ -346,6 +349,25 @@ public final class MainActivity extends Activity {
   private int prevFilmModeIndex = -1;
   private int prevGradeSectionIndex = -1;
   private String pulseFilmId;
+  private String lutCategory = "全部";
+  private int prevLutCategoryIndex = -1;
+  private int lutCategoryBarScrollX;
+  private final Map<String, Integer> lutCategoryScrollX = new HashMap<>();
+  private int pendingLutScrollX = -1;
+  private String pulseLutId;
+  private HorizontalScrollView lutScrollRef;
+  private LinearLayout lutGridRef, lutCards;
+  private ScrollView lutGridScrollRef;
+  private final LinkedHashMap<String, Bitmap> lutThumbs = new LinkedHashMap<>(32, .75f, true);
+  private String lutThumbPrint = "";
+  private volatile int lutThumbGeneration;
+  private boolean lutThumbBusy;
+  private final Set<String> lutThumbQueued = new HashSet<>();
+  private final Map<String, ImageView> lutThumbTargets = new HashMap<>();
+  private final Map<String, FrameLayout> lutFrames = new HashMap<>();
+  private volatile Bitmap lutThumbBase;
+  private String lutThumbBasePrint = "";
+  private List<LutCatalog.LutEntry> cachedLutCatalog;
   private boolean animateCurveChannelSwap;
   private boolean hasShownEditor;
   private final ArrayList<Frame> library = new ArrayList<>();
@@ -566,6 +588,7 @@ public final class MainActivity extends Activity {
           try {
             File resources =
                 EngineResources.prepare(this, new File(getFilesDir(), "engine_267ee243_mobile_v3"));
+            engineResourcesPath = resources.getAbsolutePath();
             EngineResources.prepareCardFont(this, new File(getFilesDir(), "card_fonts"));
             String resourceKey = android.util.Base64.encodeToString(
                 java.nio.file.Files.readAllBytes(new File(resources, ".ready").toPath()),
@@ -814,6 +837,9 @@ public final class MainActivity extends Activity {
   }
 
   private void defaults() {
+    putDefault("color_mode", "film");
+    putDefault("film_enabled", true);
+    putDefault("lut_id", "none");
     putDefault("film_stock", defaultFilmStock());
     // A null or stale stock id survives has() and would become the literal "null" profile.
     if (find(films, settings.optString("film_stock")) == null) set("film_stock", defaultFilmStock());
@@ -829,7 +855,8 @@ public final class MainActivity extends Activity {
     for (String key : new String[] {
       "grain_amount", "halation_amount", "glare_amount", "dir_couplers_amount",
       "halation_scatter_amount", "density_curve_gamma", "grade_vignette_midpoint",
-      "halation_headroom_ev", "edge_amount", "edge_frame_number", "date_size", "date_intensity"
+      "halation_headroom_ev", "edge_amount", "edge_frame_number", "date_size", "date_intensity",
+      "lut_strength"
     }) putDefault(key, sliderDefault(key));
     putDefault("film_format_mm", 36);
     putDefault("product_defaults", true);
@@ -865,6 +892,7 @@ public final class MainActivity extends Activity {
           "halation_scatter_amount", "density_curve_gamma", "date_size", "date_intensity" -> 1;
       case "halation_headroom_ev" -> 4;
       case "grade_vignette_midpoint" -> 50;
+      case "lut_strength" -> 100;
       case "edge_amount" -> 6;
       case "edge_frame_number" -> 36;
       default -> 0;
@@ -2772,7 +2800,7 @@ public final class MainActivity extends Activity {
 
   private void buildToolNavigation() {
     finishToolAnimations();
-    String[] labels = {"胶片", "调整", "边框", "质感"};
+    String[] labels = {"风格", "调整", "边框", "质感"};
     int[] tools = {0, 2, 4, 5};
     int currentIdx = 0;
     for (int i = 0; i < tools.length; i++) {
@@ -2970,8 +2998,32 @@ public final class MainActivity extends Activity {
     syncHistogramVisibility();
     if (!preserveTransition) updateEditorLayout();
     if (selectedTab <= 1) {
-      SlidingTabBar modes =
+      boolean lutMode = isLutMode();
+      SlidingTabBar colorModes =
           new SlidingTabBar(this, SlidingTabBar.Variant.SEGMENT).setShowActiveDot(true);
+      colorModes.setItems(
+          new String[] {"光谱胶片", "LUT 调色"},
+          lutMode ? 1 : 0,
+          mode -> {
+            boolean wantLut = (mode == 1);
+            if (wantLut == lutMode) return;
+            clearFavoriteMenu();
+            set("color_mode", wantLut ? "lut" : "film");
+            if (wantLut) selectedTab = 0;
+            scheduleRender();
+            buildPanel();
+          });
+      for (int i = 0; i < colorModes.getTabCount(); i++) controls.add(colorModes.getTabView(i));
+      add(editor, colorModes, -1, 38);
+      gap(editor, 10);
+      if (lutMode) {
+        buildLutPanel();
+        return;
+      }
+
+      LinearLayout subRow = horizontal();
+      subRow.setGravity(Gravity.CENTER_VERTICAL);
+      SlidingTabBar modes = new SlidingTabBar(this, SlidingTabBar.Variant.ACCENT_PILLS);
       modes.setItems(
           new String[] {"胶片型号", "相纸与印相"},
           selectedTab,
@@ -2986,8 +3038,20 @@ public final class MainActivity extends Activity {
         modes.animateFrom(prevFilmModeIndex, selectedTab);
         prevFilmModeIndex = -1;
       }
-      add(editor, modes, -1, 38);
-      gap(editor, 12);
+      subRow.addView(modes, new LinearLayout.LayoutParams(0, dp(30), 1f));
+      Stock activeFilm = find(films, resolvedFilmStock(settings));
+      String filmBadge = !isFilmEnabled()
+          ? "已关闭胶片 · 原图"
+          : (activeFilm == null ? "" : shortName(activeFilm.name));
+      TextView activePill = text(filmBadge, AppStyle.TYPE_MICRO, GOLD);
+      AppStyle.setTypeface(activePill, AppStyle.FONT_SEMIBOLD);
+      activePill.setSingleLine(true);
+      activePill.setEllipsize(android.text.TextUtils.TruncateAt.END);
+      activePill.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+      activePill.setPadding(dp(8), 0, 0, 0);
+      subRow.addView(activePill, new LinearLayout.LayoutParams(-2, dp(30)));
+      add(editor, subRow, -1, 30);
+      gap(editor, 10);
     }
     if (selectedTab == 0) {
       HorizontalScrollView categoryScroll = new HorizontalScrollView(this);
@@ -3103,21 +3167,37 @@ public final class MainActivity extends Activity {
         int panelInnerDp =
             Math.max(240, FoldableLayout.editorPanelWidthDp(FoldableUi.windowWidthDp(this)) - 28);
         int cellGapDp = 8;
-        int gridThumbDp = Math.max(72, (panelInnerDp - cellGapDp * (gridCols - 1)) / gridCols);
+        final int gridThumbDp = Math.max(72, (panelInnerDp - cellGapDp * (gridCols - 1)) / gridCols);
+        final boolean filmEnabled = isFilmEnabled();
+        final boolean showOriginalCard = "全部".equals(filmCategory);
+        final int offset = showOriginalCard ? 1 : 0;
+        final int totalCells = visibleStocks.size() + offset;
         LinearLayout grid = vertical();
-        for (int rowStart = 0; rowStart < visibleStocks.size(); rowStart += gridCols) {
+        for (int rowStart = 0; rowStart < totalCells; rowStart += gridCols) {
           LinearLayout row = horizontal();
           row.setGravity(Gravity.TOP);
           for (int c = 0; c < gridCols; c++) {
             int idx = rowStart + c;
-            if (idx >= visibleStocks.size()) {
+            if (idx >= totalCells) {
               LinearLayout.LayoutParams spacerLp = new LinearLayout.LayoutParams(0, 1, 1f);
               if (c > 0) spacerLp.leftMargin = dp(cellGapDp);
               row.addView(new View(this), spacerLp);
               continue;
             }
-            Stock stock = visibleStocks.get(idx);
-            boolean selected = stock.id.equals(settings.optString("film_stock"));
+            if (showOriginalCard && idx == 0) {
+              LinearLayout card = buildOriginalCardView(!filmEnabled, true, thumbSize, labelHeight, () -> {
+                clearFavoriteMenu();
+                set("film_enabled", false);
+                scheduleRender();
+                buildPanel();
+              });
+              LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+              if (c > 0) lp.leftMargin = dp(cellGapDp);
+              row.addView(card, lp);
+              continue;
+            }
+            Stock stock = visibleStocks.get(idx - offset);
+            boolean selected = filmEnabled && stock.id.equals(settings.optString("film_stock"));
             LinearLayout card = vertical();
             card.setSelected(selected);
             card.setFocusable(true);
@@ -3176,6 +3256,7 @@ public final class MainActivity extends Activity {
                   String keepCategory = filmCategory;
                   pulseFilmId = stock.id;
                   set("film_stock", stock.id);
+                  set("film_enabled", true);
                   filmCategory = keepCategory;
                   scheduleRender();
                   buildPanel();
@@ -3220,9 +3301,21 @@ public final class MainActivity extends Activity {
         filmCards.setPadding(0, 0, dp(12), 0);
         filmScroll.addView(filmCards);
 
+        final boolean filmEnabled = isFilmEnabled();
+        if ("全部".equals(filmCategory)) {
+          LinearLayout origCard = buildOriginalCardView(!filmEnabled, false, thumbSize, labelHeight, () -> {
+            clearFavoriteMenu();
+            set("film_enabled", false);
+            scheduleRender();
+            buildPanel();
+          });
+          LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(dp(thumbSize), dp(cardHeight));
+          olp.rightMargin = dp(thumbGap);
+          filmCards.addView(origCard, olp);
+        }
         int position = 0;
         for (Stock stock : visibleStocks) {
-          boolean selected = stock.id.equals(settings.optString("film_stock"));
+          boolean selected = filmEnabled && stock.id.equals(settings.optString("film_stock"));
           final int index = position++;
           LinearLayout card = vertical();
           card.setSelected(selected);
@@ -3303,6 +3396,7 @@ public final class MainActivity extends Activity {
                 String keepCategory = filmCategory;
                 pulseFilmId = stock.id;
                 set("film_stock", stock.id);
+                set("film_enabled", true);
                 filmCategory = keepCategory;
                 categoryScrollX.put(keepCategory, target);
                 pendingFilmScrollX = target;
@@ -3354,8 +3448,12 @@ public final class MainActivity extends Activity {
       }
 
       gap(editor, 12);
-      if (monochromeFilm()) blackWhiteFilterChoice();
-      slider("exposure_compensation_ev", "胶片曝光", -3, 3, .1, " EV");
+      if (isFilmEnabled()) {
+        if (monochromeFilm()) blackWhiteFilterChoice();
+        slider("exposure_compensation_ev", "胶片曝光", -3, 3, .1, " EV");
+      } else {
+        panelNote("当前处于原图直修状态", "未套用物理胶片显影；点选上方任意胶片可恢复显影，或前往「调整」直接修图与导出。");
+      }
 
     } else if (selectedTab == 1) {
       if (positiveFilm()) {
@@ -3417,6 +3515,12 @@ public final class MainActivity extends Activity {
     } else if (selectedTab == 4) {
       buildFramePanel();
     } else {
+      if (isBypassSpectral(settings)) {
+        panelNote("当前为 LUT / 原图模式", "颗粒、高光光晕与相纸物理特性仅在「光谱胶片」模式下生效；下方漏光预设仍可直接叠加。");
+        gap(editor, 10);
+        lightLeakControls();
+        return;
+      }
       slider("grain_amount", "银盐颗粒", 0, 2, .05, " ×");
       slider("halation_amount", "高光光晕", 0, 4, .1, " ×");
       lightLeakControls();
@@ -3749,8 +3853,8 @@ public final class MainActivity extends Activity {
   }
 
   private void buildGradePanel() {
-    String[] sections = {"基础", "曲线", "颜色分级", "颜色混合", "暗角"};
-    String[] labels = {"基础", "曲线", "颜色分级", "HSL", "暗角"};
+    String[] sections = {"基础", "细节", "曲线", "颜色分级", "颜色混合", "暗角"};
+    String[] labels = {"基础", "细节", "曲线", "分级", "HSL", "暗角"};
     int currentIdx = 0;
     for (int i = 0; i < sections.length; i++) {
       if (gradeSection.equals(sections[i])) {
@@ -3794,6 +3898,19 @@ public final class MainActivity extends Activity {
         slider("grade_black", "黑点", 0, 50, 1, " %");
         slider("grade_white", "白点", 0, 50, 1, " %");
         slider("grade_saturation", "饱和度", -100, 100, 1, "");
+        slider("grade_vibrance", "自然饱和度", -100, 100, 1, "");
+      } else if (gradeSection.equals("细节")) {
+        slider("grade_clarity", "清晰度", -100, 100, 1, "");
+        slider("grade_sharpen", "锐化", 0, 100, 1, "");
+        slider("grade_denoise", "去噪点", 0, 100, 1, "");
+        gap(editor, 4);
+        TextView detailHint =
+            text(
+                "去噪点优先抑制手机高 ISO 暗部彩斑；清晰度与锐化仅作用于画幅内并随导出尺寸自适应缩放（默认 0 时无额外耗时）。",
+                AppStyle.TYPE_MICRO,
+                MUTED);
+        detailHint.setMaxLines(3);
+        add(editor, detailHint, -1, -2);
       } else if (gradeSection.equals("曲线")) {
         buildCurveSection();
       } else if (gradeSection.equals("颜色分级")) {
@@ -3864,6 +3981,598 @@ public final class MainActivity extends Activity {
           .setInterpolator(AppMotion.PRECISION_OUT)
           .start();
     }
+  }
+
+  private boolean isLutMode() {
+    return "lut".equals(settings.optString("color_mode", "film"));
+  }
+
+  private boolean isFilmEnabled() {
+    return settings.optBoolean("film_enabled", true);
+  }
+
+  private static boolean isBypassSpectral(JSONObject recipe) {
+    if (recipe == null) return false;
+    return "lut".equals(recipe.optString("color_mode", "film"))
+        || !recipe.optBoolean("film_enabled", true);
+  }
+
+  private File userLutsDir() {
+    return new File(getFilesDir(), "user_luts");
+  }
+
+  private File builtinLutsDir() {
+    return engineResourcesPath.isEmpty() ? null : new File(engineResourcesPath, "luts");
+  }
+
+  private synchronized List<LutCatalog.LutEntry> lutCatalog() {
+    if (cachedLutCatalog != null) return cachedLutCatalog;
+    List<LutCatalog.LutEntry> entries = LutCatalog.listAll(builtinLutsDir(), userLutsDir());
+    boolean hasBuiltin = false;
+    for (LutCatalog.LutEntry e : entries) {
+      if (!e.userImported) {
+        hasBuiltin = true;
+        break;
+      }
+    }
+    if (!hasBuiltin) {
+      try (InputStream in = getAssets().open("engine/luts/catalog.json")) {
+        String text = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        List<LutCatalog.LutEntry> fallback = LutCatalog.parseCatalogJson(text, false);
+        entries.addAll(fallback);
+      } catch (IOException ignored) {
+        // EngineResources extracts assets during boot; retry cleanly once path is populated.
+      }
+    }
+    if (!entries.isEmpty()) cachedLutCatalog = entries;
+    return entries;
+  }
+
+  private void invalidateLutCatalog() {
+    synchronized (this) {
+      cachedLutCatalog = null;
+    }
+  }
+
+  private String resolveLutPath(String lutId) {
+    return LutCatalog.resolvePath(lutId, builtinLutsDir(), userLutsDir());
+  }
+
+  private LinearLayout buildOriginalCardView(
+      boolean selected, boolean gridMode, int thumbSize, int labelHeight, Runnable onClick) {
+    LinearLayout card = vertical();
+    card.setSelected(selected);
+    card.setFocusable(true);
+    if (gridMode) card.setGravity(Gravity.CENTER_HORIZONTAL);
+    FrameLayout frame = gridMode ? new SquareFrameLayout(this) : new FrameLayout(this);
+    frame.setPadding(dp(3), dp(3), dp(3), dp(3));
+    setFilmSelectionRing(frame, selected);
+    ImageView thumb = new ImageView(this);
+    thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    thumb.setBackground(box(AppStyle.CONTROL, 9f));
+    thumb.setClipToOutline(true);
+    Bitmap src = source;
+    if (src != null && !src.isRecycled()) {
+      syncLutThumbCache();
+      Bitmap cachedOrig = lutThumbs.get("__original__");
+      if (cachedOrig == null || cachedOrig.isRecycled()) {
+        cachedOrig = downscalePreview(src, Math.max(256, dp(thumbSize)));
+        lutThumbs.put("__original__", cachedOrig);
+      }
+      thumb.setImageBitmap(cachedOrig);
+    }
+    frame.addView(thumb, new FrameLayout.LayoutParams(-1, -1));
+    if (gridMode) card.addView(frame, new LinearLayout.LayoutParams(-1, -2));
+    else add(card, frame, thumbSize, thumbSize);
+
+    TextView name = text("原图", AppStyle.TYPE_MICRO, selected ? GOLD : MUTED);
+    AppStyle.setTypeface(name, selected ? AppStyle.FONT_SEMIBOLD : AppStyle.FONT_REGULAR);
+    name.setSingleLine(true);
+    name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    name.setGravity(Gravity.CENTER);
+    name.setPadding(dp(gridMode ? 2 : 6), 0, dp(gridMode ? 2 : 6), 0);
+    LinearLayout.LayoutParams nameLayout = new LinearLayout.LayoutParams(-1, dp(labelHeight));
+    nameLayout.topMargin = dp(gridMode ? 5 : 7);
+    card.addView(name, nameLayout);
+
+    card.setContentDescription("原图，不使用调色" + (selected ? "，已选" : ""));
+    AppMotion.attachCardPress(card, 0.965f);
+    card.setOnClickListener(v -> onClick.run());
+    controls.add(card);
+    return card;
+  }
+
+  private void buildLutPanel() {
+    List<LutCatalog.LutEntry> catalog = lutCatalog();
+    String activeId = settings.optString("lut_id", "none");
+    LutCatalog.LutEntry activeEntry = LutCatalog.findById(catalog, activeId);
+    if (activeEntry == null && !"none".equals(activeId) && !activeId.isEmpty()) {
+      activeId = "none";
+    }
+
+    LinearLayout topRow = horizontal();
+    topRow.setGravity(Gravity.CENTER_VERTICAL);
+    String statusText = activeEntry == null
+        ? "原图直出（未应用 LUT）"
+        : "已选 " + activeEntry.name + " · " + Math.round(settings.optDouble("lut_strength", 100)) + "%";
+    TextView activePill = text(statusText, AppStyle.TYPE_MICRO, GOLD);
+    AppStyle.setTypeface(activePill, AppStyle.FONT_SEMIBOLD);
+    activePill.setSingleLine(true);
+    activePill.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    topRow.addView(activePill, new LinearLayout.LayoutParams(0, -2, 1f));
+    TextView importBtn = button("+ 导入 .cube", GOLD, AppStyle.CONTROL);
+    importBtn.setPadding(dp(14), 0, dp(14), 0);
+    importBtn.setMinHeight(0);
+    importBtn.setTextSize(AppStyle.TYPE_LABEL);
+    importBtn.setSingleLine(true);
+    importBtn.setOnClickListener(v -> launchLutPicker());
+    add(topRow, importBtn, -2, 32);
+    add(editor, topRow, -1, 32);
+    gap(editor, 10);
+
+    HorizontalScrollView categoryScroll = new HorizontalScrollView(this);
+    AppStyle.hideScrollBars(categoryScroll);
+    categoryScroll.setClipToPadding(false);
+    String[] categories = LutCatalog.CATEGORIES;
+    int selectedCatIndex = 0;
+    for (int i = 0; i < categories.length; i++) {
+      if (categories[i].equals(lutCategory)) {
+        selectedCatIndex = i;
+        break;
+      }
+    }
+    final int currentCatIndex = selectedCatIndex;
+    SlidingTabBar categoryRow = new SlidingTabBar(this, SlidingTabBar.Variant.SCROLL_PILLS);
+    categoryRow.setItems(
+        categories,
+        currentCatIndex,
+        idx -> {
+          String category = categories[idx];
+          if (category.equals(lutCategory)) return;
+          prevLutCategoryIndex = currentCatIndex;
+          lutCategory = category;
+          pendingLutScrollX = lutCategoryScrollX.getOrDefault(category, 0);
+          buildPanel();
+        });
+    if (prevLutCategoryIndex >= 0 && prevLutCategoryIndex != currentCatIndex) {
+      categoryRow.animateFrom(prevLutCategoryIndex, currentCatIndex);
+      prevLutCategoryIndex = -1;
+    } else {
+      prevLutCategoryIndex = -1;
+    }
+    categoryScroll.addView(categoryRow, new FrameLayout.LayoutParams(-2, -2));
+    categoryScroll.setOnScrollChangeListener((v, x, y, oldX, oldY) -> lutCategoryBarScrollX = x);
+    add(editor, categoryScroll, -1, -2);
+    gap(editor, 12);
+    final TextView keepSelectedChip = categoryRow.getTabView(currentCatIndex);
+    categoryScroll.post(
+        () -> {
+          int viewport = categoryScroll.getWidth();
+          int maxScroll = Math.max(0, categoryRow.getWidth() - viewport);
+          int target = Math.max(0, Math.min(lutCategoryBarScrollX, maxScroll));
+          if (keepSelectedChip != null && viewport > 0) {
+            int margin = dp(6);
+            if (keepSelectedChip.getLeft() < target + margin) {
+              target = Math.max(0, keepSelectedChip.getLeft() - margin);
+            } else if (keepSelectedChip.getRight() > target + viewport - margin) {
+              target = Math.min(maxScroll, keepSelectedChip.getRight() - viewport + margin);
+            }
+          }
+          lutCategoryBarScrollX = target;
+          categoryScroll.scrollTo(target, 0);
+        });
+
+    List<LutCatalog.LutEntry> visibleLuts = new ArrayList<>();
+    for (LutCatalog.LutEntry e : catalog) {
+      if ("全部".equals(lutCategory)
+          || ("自导入".equals(lutCategory) && e.userImported)
+          || lutCategory.equals(e.category)) {
+        visibleLuts.add(e);
+      }
+    }
+
+    final int thumbSize = 88, thumbGap = 10, labelHeight = 22;
+    final int stride = thumbSize + thumbGap;
+    final int cardHeight = thumbSize + 7 + labelHeight + 4;
+    syncLutThumbCache();
+    lutThumbTargets.clear();
+    lutFrames.clear();
+    final List<ImageView> lutViews = new ArrayList<>();
+    final List<LutCatalog.LutEntry> lutItems = new ArrayList<>();
+    final boolean showNoneCard = "全部".equals(lutCategory);
+    final boolean noneSelected = "none".equals(activeId) || activeId.isEmpty();
+
+    if ("自导入".equals(lutCategory) && visibleLuts.isEmpty()) {
+      TextView empty = text("点击右上角「+ 导入 .cube」添加本地 3D LUT", AppStyle.TYPE_BODY, MUTED);
+      empty.setGravity(Gravity.CENTER);
+      add(editor, empty, -1, Math.max(cardHeight, 130));
+      lutScrollRef = null;
+      lutGridRef = null;
+    } else if (wideEditor()
+        && !panelCollapsed
+        && FoldableLayout.editorFilmGridColumns(FoldableUi.windowWidthDp(this)) > 0) {
+      int gridCols = FoldableLayout.editorFilmGridColumns(FoldableUi.windowWidthDp(this));
+      int cellGapDp = 8;
+      int offset = showNoneCard ? 1 : 0;
+      int totalCells = visibleLuts.size() + offset;
+      LinearLayout grid = vertical();
+      for (int rowStart = 0; rowStart < totalCells; rowStart += gridCols) {
+        LinearLayout row = horizontal();
+        row.setGravity(Gravity.TOP);
+        for (int c = 0; c < gridCols; c++) {
+          int idx = rowStart + c;
+          if (idx >= totalCells) {
+            LinearLayout.LayoutParams spacerLp = new LinearLayout.LayoutParams(0, 1, 1f);
+            if (c > 0) spacerLp.leftMargin = dp(cellGapDp);
+            row.addView(new View(this), spacerLp);
+            continue;
+          }
+          if (showNoneCard && idx == 0) {
+            LinearLayout card = buildOriginalCardView(noneSelected, true, thumbSize, labelHeight, () -> {
+              pulseLutId = "none";
+              set("lut_id", "none");
+              scheduleRender();
+              buildPanel();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (c > 0) lp.leftMargin = dp(cellGapDp);
+            row.addView(card, lp);
+            continue;
+          }
+          LutCatalog.LutEntry entry = visibleLuts.get(idx - offset);
+          boolean selected = entry.id.equals(activeId);
+          ImageView[] thumbOut = new ImageView[1];
+          LinearLayout card = buildLutCardView(entry, selected, true, thumbSize, labelHeight, thumbOut, () -> {
+            pulseLutId = entry.id;
+            set("lut_id", entry.id);
+            scheduleRender();
+            buildPanel();
+          });
+          LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+          if (c > 0) lp.leftMargin = dp(cellGapDp);
+          row.addView(card, lp);
+          lutViews.add(thumbOut[0]);
+          lutItems.add(entry);
+          lutThumbTargets.put(entry.id, thumbOut[0]);
+        }
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+        if (rowStart > 0) rowLp.topMargin = dp(8);
+        grid.addView(row, rowLp);
+      }
+      add(editor, grid, -1, -2);
+      lutScrollRef = null;
+      lutGridRef = grid;
+      lutGridScrollRef = findAncestorScrollView(grid);
+      if (lutGridScrollRef != null) {
+        lutGridScrollRef.setOnScrollChangeListener(
+            (v, sx, sy, osx, osy) -> fillGridLutThumbs(lutViews, lutItems));
+      }
+      grid.post(() -> fillGridLutThumbs(lutViews, lutItems));
+    } else {
+      HorizontalScrollView lutScroll = new HorizontalScrollView(this);
+      AppStyle.hideScrollBars(lutScroll);
+      lutScroll.setClipToPadding(false);
+      lutCards = horizontal();
+      lutCards.setPadding(0, 0, dp(12), 0);
+      lutScroll.addView(lutCards);
+      if (showNoneCard) {
+        LinearLayout noneCard = buildOriginalCardView(noneSelected, false, thumbSize, labelHeight, () -> {
+          pulseLutId = "none";
+          set("lut_id", "none");
+          pendingLutScrollX = lutScroll.getScrollX();
+          scheduleRender();
+          buildPanel();
+        });
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(thumbSize), dp(cardHeight));
+        nlp.rightMargin = dp(thumbGap);
+        lutCards.addView(noneCard, nlp);
+      }
+      int pos = showNoneCard ? 1 : 0;
+      for (LutCatalog.LutEntry entry : visibleLuts) {
+        final int index = pos++;
+        boolean selected = entry.id.equals(activeId);
+        ImageView[] thumbOut = new ImageView[1];
+        LinearLayout card = buildLutCardView(entry, selected, false, thumbSize, labelHeight, thumbOut, () -> {
+          int base = lutScroll.getScrollX();
+          int target = base;
+          int total = lutCards.getChildCount();
+          int first = 0, last = total - 1;
+          for (int i = 0; i < total; i++) {
+            if (lutCards.getChildAt(i).getRight() > base + 1) {
+              first = i;
+              break;
+            }
+          }
+          int rightEdge = base + lutScroll.getWidth();
+          for (int i = total - 1; i >= 0; i--) {
+            if (lutCards.getChildAt(i).getLeft() < rightEdge - 1) {
+              last = i;
+              break;
+            }
+          }
+          int step = dp(stride);
+          if (index == first && index > 0) target = Math.max(0, base - step);
+          else if (index == last && index < total - 1) target = base + step;
+          pulseLutId = entry.id;
+          set("lut_id", entry.id);
+          lutCategoryScrollX.put(lutCategory, target);
+          pendingLutScrollX = target;
+          scheduleRender();
+          buildPanel();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(thumbSize), dp(cardHeight));
+        lp.rightMargin = dp(thumbGap);
+        lutCards.addView(card, lp);
+        lutViews.add(thumbOut[0]);
+        lutItems.add(entry);
+        lutThumbTargets.put(entry.id, thumbOut[0]);
+      }
+      add(editor, lutScroll, -1, cardHeight);
+      lutScrollRef = lutScroll;
+      lutGridRef = null;
+      final int targetScroll = pendingLutScrollX >= 0
+          ? pendingLutScrollX
+          : Math.max(0, lutCategoryScrollX.getOrDefault(lutCategory, 0));
+      pendingLutScrollX = -1;
+      lutScroll.getViewTreeObserver().addOnGlobalLayoutListener(
+          new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            public void onGlobalLayout() {
+              if (lutScroll.getWidth() > 0) {
+                lutScroll.scrollTo(targetScroll, 0);
+                lutScroll.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                fillVisibleLutThumbs(lutScroll, lutViews, lutItems, dp(stride), dp(thumbSize));
+              }
+            }
+          });
+      lutScroll.setOnScrollChangeListener(
+          (v, x, y, ox, oy) ->
+              fillVisibleLutThumbs(lutScroll, lutViews, lutItems, dp(stride), dp(thumbSize)));
+    }
+
+    gap(editor, 12);
+    if (!"none".equals(activeId) && !activeId.isEmpty()) {
+      slider("lut_strength", "LUT 强度", 0, 100, 1, " %");
+    } else {
+      panelNote("原图直出状态", "当前未叠加 LUT；点选上方任意 LUT 或导入 .cube 文件后可调节混合强度。");
+    }
+  }
+
+  private LinearLayout buildLutCardView(
+      LutCatalog.LutEntry entry,
+      boolean selected,
+      boolean gridMode,
+      int thumbSize,
+      int labelHeight,
+      ImageView[] thumbOut,
+      Runnable onClick) {
+    LinearLayout card = vertical();
+    card.setSelected(selected);
+    card.setFocusable(true);
+    if (gridMode) card.setGravity(Gravity.CENTER_HORIZONTAL);
+
+    FrameLayout frame = gridMode ? new SquareFrameLayout(this) : new FrameLayout(this);
+    frame.setPadding(dp(3), dp(3), dp(3), dp(3));
+    setFilmSelectionRing(frame, selected);
+    ImageView thumb = new ImageView(this);
+    thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    thumb.setTag(entry.id);
+    thumb.setBackground(box(AppStyle.CONTROL, 9f));
+    thumb.setClipToOutline(true);
+    Bitmap cachedThumb = lutThumbs.get(entry.id);
+    if (cachedThumb != null && !cachedThumb.isRecycled()) thumb.setImageBitmap(cachedThumb);
+    frame.addView(thumb, new FrameLayout.LayoutParams(-1, -1));
+    if (gridMode) card.addView(frame, new LinearLayout.LayoutParams(-1, -2));
+    else add(card, frame, thumbSize, thumbSize);
+    lutFrames.put(entry.id, frame);
+    thumbOut[0] = thumb;
+
+    TextView name = text(entry.name, AppStyle.TYPE_MICRO, selected ? GOLD : MUTED);
+    AppStyle.setTypeface(name, selected ? AppStyle.FONT_SEMIBOLD : AppStyle.FONT_REGULAR);
+    name.setSingleLine(true);
+    name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    name.setGravity(Gravity.CENTER);
+    name.setPadding(dp(gridMode ? 2 : 6), 0, dp(gridMode ? 2 : 6), 0);
+    LinearLayout.LayoutParams nameLayout = new LinearLayout.LayoutParams(-1, dp(labelHeight));
+    nameLayout.topMargin = dp(gridMode ? 5 : 7);
+    card.addView(name, nameLayout);
+
+    card.setContentDescription("LUT " + entry.name + (selected ? "，已选" : ""));
+    AppMotion.attachCardPress(card, 0.965f);
+    if (selected && entry.id.equals(pulseLutId)) {
+      pulseLutId = null;
+      AppMotion.pulseCardSelected(frame);
+    }
+    card.setOnClickListener(v -> onClick.run());
+    if (entry.userImported) {
+      card.setOnLongClickListener(
+          v -> {
+            Haptics.longPress(card);
+            openLutMenu(entry, frame);
+            return true;
+          });
+    }
+    controls.add(card);
+    return card;
+  }
+
+  private void launchLutPicker() {
+    Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+    intent.addCategory(Intent.CATEGORY_OPENABLE);
+    intent.setType("*/*");
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    try {
+      startActivityForResult(intent, REQUEST_IMPORT_LUT);
+    } catch (ActivityNotFoundException error) {
+      showNotice("没有可用的文件选择器", true);
+    }
+  }
+
+  private void openLutMenu(LutCatalog.LutEntry entry, View anchor) {
+    PickerDialogs.choose(
+        this,
+        anchor,
+        entry.name,
+        new String[] {"重命名", "删除该 LUT"},
+        -1,
+        PickerDialogs.Style.PLAIN,
+        PickerDialogs.LegacyList.OPTIONS_WITH_CANCEL,
+        idx -> {
+          if (idx == 0) {
+            PickerDialogs.editCardText(
+                this,
+                anchor,
+                "重命名 LUT",
+                "输入显示名称（最多 28 字）",
+                28,
+                entry.name,
+                newName -> {
+                  if (newName == null || newName.trim().isEmpty()) return;
+                  try {
+                    LutCatalog.renameUserLut(entry.id, newName, userLutsDir());
+                    invalidateLutCatalog();
+                    buildPanel();
+                    if (entry.id.equals(settings.optString("lut_id"))) scheduleRender();
+                  } catch (IOException ex) {
+                    showNotice("重命名失败：" + ex.getMessage(), true);
+                  }
+                });
+          } else if (idx == 1) {
+            try {
+              LutCatalog.deleteUserLut(entry.id, userLutsDir());
+              invalidateLutCatalog();
+              lutThumbs.remove(entry.id);
+              if (entry.id.equals(settings.optString("lut_id"))) {
+                set("lut_id", "none");
+                scheduleRender();
+              }
+              buildPanel();
+              showNotice("已删除 LUT：" + entry.name);
+            } catch (IOException ex) {
+              showNotice("删除失败：" + ex.getMessage(), true);
+            }
+          }
+        });
+  }
+
+  private void syncLutThumbCache() {
+    String print = thumbFingerprint();
+    if (print.equals(lutThumbPrint)) return;
+    lutThumbPrint = print;
+    ++lutThumbGeneration;
+    lutThumbs.clear();
+    lutThumbQueued.clear();
+    lutThumbBase = null;
+    lutThumbBasePrint = "";
+  }
+
+  private void fillGridLutThumbs(List<ImageView> views, List<LutCatalog.LutEntry> entries) {
+    if (destroyed || !isLutMode() || selectedTab != 0 || lutGridRef == null) return;
+    syncLutThumbCache();
+    for (int i = 0; i < views.size(); i++) {
+      requestLutThumb(entries.get(i), views.get(i));
+    }
+  }
+
+  private void fillVisibleLutThumbs(
+      HorizontalScrollView scroll,
+      List<ImageView> views,
+      List<LutCatalog.LutEntry> entries,
+      int stridePx,
+      int sizePx) {
+    if (destroyed || !isLutMode() || selectedTab != 0 || scroll != lutScrollRef) return;
+    syncLutThumbCache();
+    int left = scroll.getScrollX(), right = left + Math.max(scroll.getWidth(), dp(360));
+    int startOffset = "全部".equals(lutCategory) ? 1 : 0;
+    for (int i = 0; i < views.size(); i++) {
+      int l = (i + startOffset) * stridePx, r = l + sizePx;
+      if (r < left - dp(180) || l > right + dp(180)) continue;
+      requestLutThumb(entries.get(i), views.get(i));
+    }
+  }
+
+  private void requestLutThumb(LutCatalog.LutEntry entry, ImageView target) {
+    Bitmap cached = lutThumbs.get(entry.id);
+    if (cached != null && !cached.isRecycled()) {
+      if (target != null && entry.id.equals(target.getTag())) target.setImageBitmap(cached);
+      return;
+    }
+    if (lutThumbBusy || lutThumbQueued.contains(entry.id) || source == null || source.isRecycled()) {
+      return;
+    }
+    final SpectralRenderer activeRenderer = renderer;
+    if (!ready || activeRenderer == null || exporting || mainPreviewPending()) return;
+    final int generation = lutThumbGeneration;
+    final String fingerprint = thumbFingerprint();
+    final Bitmap input = source;
+    final int edge = galleryThumbEdge();
+    final String path = resolveLutPath(entry.id);
+    if (path.isEmpty()) return;
+
+    lutThumbBusy = true;
+    lutThumbQueued.add(entry.id);
+    worker.execute(
+        () -> {
+          Bitmap made = null;
+          try {
+            if (!destroyed && generation == lutThumbGeneration && activeRenderer == renderer
+                && !mainPreviewPending() && !input.isRecycled()) {
+              Bitmap small = lutThumbBase;
+              if (small == null || small.isRecycled() || !fingerprint.equals(lutThumbBasePrint)) {
+                small = downscalePreview(input, edge);
+                lutThumbBase = small;
+                lutThumbBasePrint = fingerprint;
+              }
+              JSONObject j = new JSONObject();
+              j.put("color_mode", "lut");
+              j.put("lut_enabled", true);
+              j.put("lut_id", entry.id);
+              j.put("lut_path", path);
+              j.put("lut_strength", 100);
+              j.put("grade_enabled", false);
+              j.put("edge_style", "none");
+              j.put("date_enabled", false);
+              made = activeRenderer.editBitmap(small, j.toString());
+            }
+          } catch (Throwable ignored) {
+          }
+          final Bitmap result = made;
+          ui(
+              () -> {
+                lutThumbBusy = false;
+                lutThumbQueued.remove(entry.id);
+                if (!destroyed
+                    && generation == lutThumbGeneration
+                    && fingerprint.equals(thumbFingerprint())
+                    && result != null) {
+                  lutThumbs.put(entry.id, result);
+                  ImageView live = lutThumbTargets.get(entry.id);
+                  if (live != null && entry.id.equals(live.getTag())) live.setImageBitmap(result);
+                } else {
+                  Bitmaps.release(result);
+                }
+                if (!destroyed && isLutMode() && selectedTab == 0) {
+                  if (lutScrollRef != null && lutCards != null) {
+                    List<ImageView> views = new ArrayList<>();
+                    List<LutCatalog.LutEntry> items = new ArrayList<>();
+                    List<LutCatalog.LutEntry> cat = lutCatalog();
+                    for (Map.Entry<String, ImageView> kv : lutThumbTargets.entrySet()) {
+                      LutCatalog.LutEntry found = LutCatalog.findById(cat, kv.getKey());
+                      if (found != null) {
+                        views.add(kv.getValue());
+                        items.add(found);
+                      }
+                    }
+                    for (int i = 0; i < views.size(); i++) requestLutThumb(items.get(i), views.get(i));
+                  } else if (lutGridRef != null) {
+                    List<LutCatalog.LutEntry> cat = lutCatalog();
+                    for (Map.Entry<String, ImageView> kv : lutThumbTargets.entrySet()) {
+                      LutCatalog.LutEntry found = LutCatalog.findById(cat, kv.getKey());
+                      if (found != null) requestLutThumb(found, kv.getValue());
+                    }
+                  }
+                }
+              });
+        });
   }
 
   private int curveChannelColor(String channel) {
@@ -5343,7 +6052,14 @@ public final class MainActivity extends Activity {
     b.put("edge_frame_number", baseEdits.optInt("edge_frame_number", 36));
     b.put("edge_caption", "");
     b.put("date_enabled", false);
+    b.put("lut_enabled", false);
+    b.put("grade_enabled", false);
     String[] passthrough = {
+      "color_mode",
+      "film_enabled",
+      "lut_id",
+      "lut_label",
+      "lut_strength",
       "film_stock",
       "film_label",
       "card_mode",
@@ -6249,6 +6965,7 @@ public final class MainActivity extends Activity {
       for (String k : keys) if (recipe.has(k) && !recipe.isNull(k)) j.put(k, recipe.get(k));
       j.put("film_stock", filmStock);
       j.put("print_stock", printStock);
+      j.put("bypass_spectral", isBypassSpectral(recipe));
       j.put("input_color_space", raw ? "ProPhoto RGB" : "sRGB");
       j.put("input_cctf_decoding", !raw);
       j.put("output_color_space", "sRGB");
@@ -6303,10 +7020,23 @@ public final class MainActivity extends Activity {
       if (preserveFrameAlpha) j.put("edge_preserve_alpha", true);
       String filmStock = resolvedFilmStock(recipe);
       Stock stock = find(films, filmStock);
-      boolean monochrome = FilmStockPolicy.monochrome(filmStock);
+      boolean lutMode = "lut".equals(recipe.optString("color_mode", "film"));
+      boolean bypass = isBypassSpectral(recipe);
+      String lutId = recipe.optString("lut_id", "none");
+      LutCatalog.LutEntry lutEntry = lutMode ? LutCatalog.findById(lutCatalog(), lutId) : null;
+      boolean lutActive = lutMode && lutEntry != null;
+      boolean monochrome = !bypass
+          ? FilmStockPolicy.monochrome(filmStock)
+          : (lutActive && lutEntry.monochrome);
+      j.put("color_mode", lutMode ? "lut" : "film");
+      j.put("film_enabled", recipe.optBoolean("film_enabled", true));
+      j.put("lut_id", lutId);
+      j.put("lut_enabled", lutActive);
+      j.put("lut_path", lutActive ? resolveLutPath(lutId) : "");
+      j.put("lut_label", lutActive ? lutEntry.name : "");
       j.put("film_stock", filmStock);
       j.put("print_stock", resolvedPrintStock(recipe, stock));
-      if (monochrome) j.put("silver_highlight_edr", true);
+      if (!bypass && monochrome) j.put("silver_highlight_edr", true);
       else j.remove("silver_highlight_edr");
       if (recipe.optInt(LIGHT_LEAK_AMOUNT) > 0)
         j.put("light_leak_monochrome", monochrome);
@@ -6983,6 +7713,7 @@ public final class MainActivity extends Activity {
                   JSONObject comparison = new JSONObject(edits);
                   comparison.remove("edge_preserve_alpha");
                   comparison.remove("silver_highlight_edr");
+                  comparison.put("lut_enabled", false);
                   comparison.put("grade_enabled", false);
                   comparison.put("date_enabled", false);
                   comparison.remove(LIGHT_LEAK_AMOUNT);
@@ -7080,10 +7811,12 @@ public final class MainActivity extends Activity {
 
   private void ensureOpen(Bitmap input, File file, boolean raw, String params)
       throws JSONException {
-    if (openedSource != input) {
+    boolean bypass = isBypassSpectral(settings);
+    if (openedSource != input || (openedBypassSpectral && !bypass)) {
       if (raw) renderer.openRaw(file.getAbsolutePath(), openParams(params), 1024);
       else renderer.open(input, openParams(params));
       openedSource = input;
+      openedBypassSpectral = bypass;
       // The preview source replaced whatever the film gallery had opened.
       thumbSource = null;
     }
@@ -7354,24 +8087,31 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private String queryDisplayName(Uri uri, String fallback) {
+    String name = fallback;
+    try (android.database.Cursor cursor =
+        getContentResolver()
+            .query(
+                uri,
+                new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
+                null,
+                null,
+                null)) {
+      if (cursor != null && cursor.moveToFirst()) {
+        int column = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+        if (column >= 0 && !cursor.isNull(column)) name = cursor.getString(column);
+      }
+    } catch (RuntimeException ignored) {
+      // A provider may not expose metadata; the caller falls back cleanly.
+    }
+    return name;
+  }
+
   private GalleryPhotos.Photo filePhoto(Uri uri) {
-    String name = "文件";
+    String name = queryDisplayName(uri, "文件");
     String mime = null;
     try {
       mime = getContentResolver().getType(uri);
-      try (android.database.Cursor cursor =
-          getContentResolver()
-              .query(
-                  uri,
-                  new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
-                  null,
-                  null,
-                  null)) {
-        if (cursor != null && cursor.moveToFirst()) {
-          int column = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
-          if (column >= 0 && !cursor.isNull(column)) name = cursor.getString(column);
-        }
-      }
     } catch (RuntimeException ignored) {
       // A provider may not expose metadata; the file can still be copied and decoded.
     }
@@ -8113,6 +8853,36 @@ public final class MainActivity extends Activity {
   @Override
   protected void onActivityResult(int request, int result, Intent data) {
     super.onActivityResult(request, result, data);
+    if (request == REQUEST_IMPORT_LUT) {
+      if (result != RESULT_OK || data == null || data.getData() == null) return;
+      Uri lutUri = data.getData();
+      String fileName = queryDisplayName(lutUri, "custom.cube");
+      worker.execute(
+          () -> {
+            try (InputStream in = getContentResolver().openInputStream(lutUri)) {
+              if (in == null) throw new IOException("无法读取所选 LUT 文件");
+              LutCatalog.LutEntry imported = LutCatalog.importCube(in, fileName, userLutsDir());
+              ui(
+                  () -> {
+                    if (destroyed) return;
+                    invalidateLutCatalog();
+                    pulseLutId = imported.id;
+                    set("color_mode", "lut");
+                    set("lut_id", imported.id);
+                    if (!"全部".equals(lutCategory) && !"自导入".equals(lutCategory)) {
+                      lutCategory = "自导入";
+                    }
+                    selectedTab = 0;
+                    scheduleRender();
+                    buildPanel();
+                    showNotice("已导入 LUT：" + imported.name);
+                  });
+            } catch (Exception ex) {
+              ui(() -> showNotice("导入 LUT 失败：" + ex.getMessage(), true));
+            }
+          });
+      return;
+    }
     if (request != REQUEST_IMPORT_FILES) return;
     String settings = filePickerSettings;
     filePickerSettings = null;

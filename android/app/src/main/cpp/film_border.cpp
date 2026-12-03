@@ -1239,28 +1239,46 @@ void finish_film_card(Image16 &image, const FrameLayout &f, const spk::Json &edi
         clean_model_name(source_make, source_model, include_brand_in_title);
     const std::string exif_params = format_exif_params(edits);
 
+    const bool lut_mode = (edits.at("color_mode").as_string() == "lut");
+    const bool film_on = !lut_mode && edits.at("film_enabled").as_bool(true);
+    const std::string lut_id = edits.at("lut_id").as_string();
+    const std::string lut_label = trim_ascii(edits.at("lut_label").as_string());
+    const bool lut_active = lut_mode && !lut_id.empty() && lut_id != "none";
+    const std::string style_title = lut_active
+        ? (!lut_label.empty() ? lut_label : lut_id)
+        : (film_on ? std::string(spec.full) : std::string("DIGITAL ORIGINAL"));
+    const std::string style_sub = lut_active
+        ? std::string("3D LUT  /  COLOR GRADE")
+        : (film_on ? std::string(spec.sub) : std::string("ORIGINAL  /  DIRECT EDIT"));
+    const std::string style_brand = lut_active
+        ? std::string("3D LUT")
+        : (film_on ? std::string(spec.brand) : std::string("DIGITAL"));
+    const std::string style_model = lut_active
+        ? style_title
+        : (film_on ? std::string(spec.model) : std::string("ORIGINAL"));
+
     std::string left_title;
     std::string left_subtitle;
     if (f.plate_mode == PlateMode::Film) {
-        left_title = spec.full;
-        left_subtitle = spec.sub;
+        left_title = style_title;
+        left_subtitle = style_sub;
     } else if (f.plate_mode == PlateMode::Mix) {
         left_title = !custom_device.empty() ? custom_device
             : (!exif_device.empty() ? exif_device
                : (logo_pref != "canister" && logo_pref != "none"
                   ? format_brand_display(logo_pref, source_make)
-                  : spec.full));
+                  : style_title));
         const std::string base_p = !custom_params.empty() ? custom_params : exif_params;
-        left_subtitle = !base_p.empty() ? (base_p + "  ·  " + spec.full) : spec.full;
+        left_subtitle = !base_p.empty() ? (base_p + "  ·  " + style_title) : style_title;
     } else {
         // PlateMode::Exif
         left_title = !custom_device.empty() ? custom_device
             : (!exif_device.empty() ? exif_device
                : (logo_pref != "canister" && logo_pref != "none"
                   ? format_brand_display(logo_pref, source_make)
-                  : spec.full));
+                  : style_title));
         left_subtitle = !custom_params.empty() ? custom_params
-            : (!exif_params.empty() ? exif_params : spec.full);
+            : (!exif_params.empty() ? exif_params : style_title);
     }
 
     const bool has_custom_brand_text = edits.has("card_brand_text");
@@ -1341,10 +1359,10 @@ void finish_film_card(Image16 &image, const FrameLayout &f, const spk::Json &edi
         const float ny = float(logo_bottom) + f.photo_height * .050f;
         float ny_after = ny;
         if (f.plate_mode == PlateMode::Film) {
-            draw_card_text(image, latin, cjk, spec.brand, cx, ny,
+            draw_card_text(image, latin, cjk, style_brand, cx, ny,
                            s * .0165f, s * .0022f, muted, false, TextAlign::Center, false,
                            float(side_w));
-            draw_card_text(image, latin, cjk, spec.model, cx, ny + s * .032f,
+            draw_card_text(image, latin, cjk, style_model, cx, ny + s * .032f,
                            s * .030f, s * .0010f, ink, true, TextAlign::Center, false,
                            float(side_w - 4));
             ny_after = ny + s * .072f;
@@ -1365,10 +1383,16 @@ void finish_film_card(Image16 &image, const FrameLayout &f, const spk::Json &edi
 
         std::vector<std::pair<std::string, std::string>> rows;
         if (f.plate_mode == PlateMode::Film) {
-            rows = {{"ISO", spec.iso}, {"TYPE", spec.type}, {"PROC", spec.proc}};
+            if (lut_active) {
+                rows = {{"MODE", "3D LUT"}, {"STRENGTH", std::to_string(int(std::lround(edits.at("lut_strength").as_double(100)))) + "%"}};
+            } else if (!film_on) {
+                rows = {{"MODE", "DIGITAL"}, {"SOURCE", "ORIGINAL"}};
+            } else {
+                rows = {{"ISO", spec.iso}, {"TYPE", spec.type}, {"PROC", spec.proc}};
+            }
         } else if (!custom_params.empty()) {
             rows = {{"EXIF", custom_params}};
-            if (f.plate_mode == PlateMode::Mix) rows.push_back({"FILM", spec.model});
+            if (f.plate_mode == PlateMode::Mix) rows.push_back({lut_active ? "LUT" : "FILM", style_model});
         } else {
             const std::string fl = format_focal(edits.at("source_focal_mm").as_double(),
                                                 edits.at("source_focal_35mm").as_int());
@@ -1379,9 +1403,9 @@ void finish_film_card(Image16 &image, const FrameLayout &f, const spk::Json &edi
             if (!ap.empty()) rows.push_back({"APERTURE", ap});
             if (!sh.empty()) rows.push_back({"SHUTTER", sh});
             if (!is.empty()) rows.push_back({"ISO", is});
-            if (rows.empty()) rows = {{"FILM", spec.model}, {"ISO", spec.iso}, {"PROC", spec.proc}};
+            if (rows.empty()) rows = {{lut_active ? "LUT" : "FILM", style_model}, {"ISO", spec.iso}, {"PROC", spec.proc}};
             else if (f.plate_mode == PlateMode::Mix && rows.size() < 4)
-                rows.push_back({"FILM", spec.model});
+                rows.push_back({lut_active ? "LUT" : "FILM", style_model});
         }
 
         float ry = float(div_y) + s * .040f;

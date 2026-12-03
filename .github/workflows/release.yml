@@ -86,7 +86,7 @@ jobs:
 
       - name: 构建正式签名 APK
         run: |
-          python3 scripts/build.py -PpublicBuild=true :app:assembleRelease
+          python3 scripts/build.py -PpublicBuild=true :app:testDeviceBrandPolicy :app:testLutCatalog :app:assembleRelease
 
       - name: 校验签名与打包应用内自更新清单
         env:
@@ -122,9 +122,9 @@ jobs:
           if not custom_notes:
               custom_notes = (
                   f"## SpektraLens v{version}\n"
-                  "- 优化边框「信息铭牌」左侧设备名称显示：当已显示相机/手机品牌 Logo 时，自动去掉重复的品牌前缀（如仅保留 `Galaxy S24 Ultra`、`Z f`、`α7 IV`、`iPhone 16 Pro`），视觉更简洁。\n"
-                  "- 当切换为「不显示 Logo」「胶卷暗盒」或无品牌标识时，自动保留「品牌 + 型号」全称。\n"
-                  "- 同签名版本可直接应用内覆盖升级，完整保留图库、收藏、观片台与修图记录。"
+                  "- 全新「风格」双模式引擎：顶部支持 `[ 光谱胶片 | LUT 调色 ]` 彻底分离切换，互不干涉；两种模式均自带「原图」直修选项与清晰激活状态。\n"
+                  "- 内置 12 款高口碑开源精选 3D LUT（富士 Classic Chrome / Astia / Pro Neg Hi / Velvia / Acros、slay 手机人像/暖金/哑光/电影/霓虹、Kodak 2383 / Fuji 3513），支持 0–100% 强度调节及导入本地 `.cube` LUT 文件（长按可重命名/删除）。\n"
+                  "- 调整面板新增「细节」分组与「自然饱和度」：支持清晰度、锐化（自适应缩放）、去噪点（YCbCr 边缘保持降噪，重点抑制暗部彩斑），提升手机照片通透感与细节。"
               )
 
           latest = {

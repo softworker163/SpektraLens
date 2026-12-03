@@ -35,6 +35,9 @@ for stock in product_profiles:
 canisters_src = ROOT / 'android/canisters'
 if canisters_src.is_dir():
     shutil.copytree(canisters_src, destination / 'canisters', dirs_exist_ok=True)
+luts_src = ROOT / 'android/luts'
+if luts_src.is_dir():
+    shutil.copytree(luts_src, destination / 'luts', dirs_exist_ok=True)
 (destination / 'vulkan').mkdir(exist_ok=True)
 for source in sorted((ENGINE / 'src/shaders/vulkan').glob('*.comp')):
     subprocess.run([str(glslc), '--target-env=vulkan1.0', '-O0',
@@ -85,6 +88,8 @@ for name, source in {
     'SpektraLab-Product-Data-NOTICE.txt': product / 'NOTICE.md',
     'Volk-LICENSE.md': ENGINE / 'third_party/volk/LICENSE.md',
     'Vulkan-Headers-LICENSE.md': ROOT / 'third_party/Vulkan-Headers/LICENSE.md',
+    'Film-Luts-MIT-LICENSE.txt': luts_src / 'Film-Luts-MIT-LICENSE.txt',
+    'slay-luts-CC-BY-4.0-LICENSE.txt': luts_src / 'slay-luts-CC-BY-4.0-LICENSE.txt',
 }.items():
     if source.exists(): shutil.copy2(source, licenses / name)
 for source in (ROOT / 'third_party/Vulkan-Headers/LICENSES').glob('*'):

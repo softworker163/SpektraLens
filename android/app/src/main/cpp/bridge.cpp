@@ -35,6 +35,7 @@ struct Context {
     mobile::RawImage raw_preview;
     int raw_preview_edge = 0;
     mobile::FoliageGateMap foliage_gate;
+    mobile::Image16 direct_srgb;
     spk_result preview_source{};
     std::string preview_params;
     // The last params handed to the engine, so a render can send only what changed. The engine
@@ -48,8 +49,12 @@ struct Context {
         preview_source = {};
         preview_params.clear();
     }
-    ~Context() {
+    void clear_source() {
         clear_preview();
+        direct_srgb = {};
+    }
+    ~Context() {
+        clear_source();
         if (session)
             spk_session_release(session);
         if (engine)
@@ -181,11 +186,83 @@ void set_params(Context *c, const std::string &p) {
         spk_string_free(reply);
     check(c, status);
 }
+void prophoto_to_srgb_matrix(Context *c, float mat[9]) {
+    char *reply = nullptr;
+    const float *cmax = nullptr;
+    uint32_t count = 0;
+    const int rc = spk_output_transform(c->engine, "ProPhoto RGB", "sRGB",
+                                        "{\"algorithm\":\"off\"}", &reply, &cmax, &count);
+    std::string encoded = reply ? reply : "";
+    spk_string_free(reply);
+    check(c, rc);
+    auto transform = json(encoded);
+    const auto &m = transform.at("matrix").items();
+    if (m.size() < 9)
+        throw std::runtime_error("output transform matrix is incomplete");
+    for (int idx = 0; idx < 9; idx++)
+        mat[idx] = float(m[idx].as_double());
+}
+inline float digital_highlight_rolloff(float v) {
+    if (v <= 0.f) return 0.f;
+    if (v <= .78f) return v;
+    const float over = v - .78f;
+    return .78f + over / (1.f + over * 1.15f);
+}
+mobile::Image16 build_direct_srgb(Context *c, const float *rgb, uint32_t w, uint32_t h,
+                                  bool linear_prophoto) {
+    mobile::Image16 im;
+    im.width = w;
+    im.height = h;
+    im.rgba.resize(size_t(w) * h * 4);
+    const size_t total = size_t(w) * h;
+    if (!linear_prophoto) {
+        for (size_t i = 0; i < total; ++i) {
+            for (int k = 0; k < 3; ++k) {
+                im.rgba[i * 4 + k] = uint16_t(
+                    std::lround(std::clamp(rgb[i * 3 + k], 0.f, 1.f) * 65535.f));
+            }
+            im.rgba[i * 4 + 3] = 65535;
+        }
+        return im;
+    }
+    float mat[9];
+    prophoto_to_srgb_matrix(c, mat);
+    for (size_t i = 0; i < total; ++i) {
+        const float r0 = rgb[i * 3 + 0], g0 = rgb[i * 3 + 1], b0 = rgb[i * 3 + 2];
+        for (int k = 0; k < 3; ++k) {
+            float v = mat[k * 3 + 0] * r0 + mat[k * 3 + 1] * g0 + mat[k * 3 + 2] * b0;
+            v = std::clamp(digital_highlight_rolloff(v), 0.f, 1.f);
+            im.rgba[i * 4 + k] = uint16_t(
+                std::lround(std::clamp(spkhost::cctf_encode_mode(v, 0), 0.f, 1.f) * 65535.f));
+        }
+        im.rgba[i * 4 + 3] = 65535;
+    }
+    return im;
+}
 void open_rgb(Context *c, const float *rgb, uint32_t w, uint32_t h, const std::string &p,
               bool linear_prophoto) {
     // Release any retained mapped preview buffer BEFORE spk_open triggers trim_pool(0) /
     // pipeline allocation, avoiding live buffer reuse or peak memory doubling.
-    c->clear_preview();
+    c->clear_source();
+    bool bypass_spectral = false;
+    spk::Json pj;
+    std::string perr;
+    if (spk::Json::parse(p, pj, perr) && pj.is_object()) {
+        bypass_spectral = pj.at("bypass_spectral").as_bool();
+    }
+    if (bypass_spectral || (w <= 1024 && h <= 1024)) {
+        c->direct_srgb = build_direct_srgb(c, rgb, w, h, linear_prophoto);
+    }
+    if (bypass_spectral) {
+        if (c->session) {
+            spk_session_release(c->session);
+            c->session = nullptr;
+        }
+        c->applied_params.clear();
+        c->app_param_keys.clear();
+        c->foliage_gate.clear();
+        return;
+    }
     spk_image image{rgb, w, h, 3};
     char *reply = nullptr;
     auto next = spk_open(c->engine, &image, p.c_str(), &reply);
@@ -286,6 +363,23 @@ mobile::Image16 render_edit(Context *c, const std::string &p, const spk::Json &e
         if (timings) timings->set("edits_ms", spk::Json(elapsed_ms(start)));
         return out;
     };
+    const bool bypass_spectral =
+        edits.at("color_mode").as_string() == "lut" || !edits.at("film_enabled").as_bool(true);
+    if (bypass_spectral) {
+        if (c->direct_srgb.rgba.empty() || c->direct_srgb.width == 0 || c->direct_srgb.height == 0)
+            throw std::runtime_error("No direct source loaded");
+        auto start = Clock::now();
+        auto out = mobile::apply_edits(c->direct_srgb.rgba.data(), c->direct_srgb.width,
+                                       c->direct_srgb.height, c->direct_srgb.width, edits,
+                                       transparent_frame, nullptr, c->resources, analysis,
+                                       analysis_only);
+        if (timings) {
+            timings->set("spectral_ms", spk::Json(0.0));
+            timings->set("reprint", spk::Json(false));
+            timings->set("edits_ms", spk::Json(elapsed_ms(start)));
+        }
+        return out;
+    }
     if (!full && cache_preview && c->preview_source.rgba16 && c->preview_params == p)
         return edit(c->preview_source);
 
@@ -364,21 +458,8 @@ Java_app_spektrafilm_NativeEngine_rawPreview(JNIEnv *e, jclass, jlong p, jstring
         auto c = ctx(p);
         auto name = utf(e, path);
         auto raw = mobile::decode_raw(name, std::max(1, edge));
-        char *reply = nullptr;
-        const float *cmax = nullptr;
-        uint32_t count = 0;
-        const int rc = spk_output_transform(c->engine, "ProPhoto RGB", "sRGB",
-                                            "{\"algorithm\":\"off\"}", &reply, &cmax, &count);
-        std::string encoded = reply ? reply : "";
-        spk_string_free(reply);
-        check(c, rc);
-        auto transform = json(encoded);
-        const auto &m = transform.at("matrix").items();
-        if (m.size() < 9)
-            throw std::runtime_error("output transform matrix is incomplete");
         float mat[9];
-        for (int idx = 0; idx < 9; idx++)
-            mat[idx] = float(m[idx].as_double());
+        prophoto_to_srgb_matrix(c, mat);
         mobile::Image16 im;
         im.width = raw.width;
         im.height = raw.height;
@@ -550,7 +631,7 @@ extern "C" JNIEXPORT void JNICALL Java_app_spektrafilm_NativeEngine_closeImage(J
                                                                                jlong p) {
     if (p) {
         auto c = ctx(p);
-        c->clear_preview();
+        c->clear_source();
         if (c->session) {
             spk_session_release(c->session);
             c->session = nullptr;

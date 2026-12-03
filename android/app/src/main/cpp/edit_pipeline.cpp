@@ -11,11 +11,16 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
+#include <list>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 #include <zlib.h>
 
@@ -574,10 +579,245 @@ struct Curve {
     }
 };
 
+struct CubeLut {
+    int size3d = 0;
+    int size1d = 0;
+    float dmin[3] = {0.f, 0.f, 0.f};
+    float dmax[3] = {1.f, 1.f, 1.f};
+    std::vector<float> data; // 3 values (RGB) per entry
+
+    bool valid() const {
+        return (size3d >= 2 && data.size() == size_t(size3d) * size3d * size3d * 3) ||
+               (size1d >= 2 && data.size() == size_t(size1d) * 3);
+    }
+
+    static inline bool parse_float_ascii(const char *&p, const char *end, float &out) {
+        while (p < end && (*p == ' ' || *p == '\t')) ++p;
+        if (p >= end) return false;
+        bool neg = false;
+        if (*p == '-') { neg = true; ++p; }
+        else if (*p == '+') { ++p; }
+        double val = 0.0;
+        bool any = false;
+        while (p < end && *p >= '0' && *p <= '9') {
+            val = val * 10.0 + (*p - '0');
+            ++p;
+            any = true;
+        }
+        if (p < end && *p == '.') {
+            ++p;
+            double frac = 0.1;
+            while (p < end && *p >= '0' && *p <= '9') {
+                val += (*p - '0') * frac;
+                frac *= 0.1;
+                ++p;
+                any = true;
+            }
+        }
+        if (!any) return false;
+        if (p < end && (*p == 'e' || *p == 'E')) {
+            ++p;
+            bool eneg = false;
+            if (p < end && *p == '-') { eneg = true; ++p; }
+            else if (p < end && *p == '+') { ++p; }
+            int exp = 0;
+            while (p < end && *p >= '0' && *p <= '9') {
+                exp = exp * 10 + (*p - '0');
+                ++p;
+            }
+            val *= std::pow(10.0, eneg ? -exp : exp);
+        }
+        out = float(neg ? -val : val);
+        return std::isfinite(out);
+    }
+
+    static bool load_from_file(const std::string &path, CubeLut &out) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return false;
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        out = {};
+        const char *cur = text.data(), *end = text.data() + text.size();
+        while (cur < end) {
+            const char *eol = static_cast<const char *>(std::memchr(cur, '\n', size_t(end - cur)));
+            const char *line_end = eol ? eol : end;
+            while (line_end > cur && (line_end[-1] == '\r' || line_end[-1] == ' ' || line_end[-1] == '\t'))
+                --line_end;
+            while (cur < line_end && (*cur == ' ' || *cur == '\t')) ++cur;
+            if (cur < line_end && *cur != '#') {
+                std::string_view line(cur, size_t(line_end - cur));
+                auto starts = [&](std::string_view kw) {
+                    return line.size() > kw.size() && line.substr(0, kw.size()) == kw &&
+                           (line[kw.size()] == ' ' || line[kw.size()] == '\t');
+                };
+                if (starts("LUT_3D_SIZE")) {
+                    const char *p = line.data() + 11;
+                    float n = 0;
+                    if (parse_float_ascii(p, line_end, n)) out.size3d = int(std::lround(n));
+                    if (out.size3d >= 2 && out.size3d <= 128)
+                        out.data.reserve(size_t(out.size3d) * out.size3d * out.size3d * 3);
+                } else if (starts("LUT_1D_SIZE")) {
+                    const char *p = line.data() + 11;
+                    float n = 0;
+                    if (parse_float_ascii(p, line_end, n)) out.size1d = int(std::lround(n));
+                    if (out.size1d >= 2 && out.size1d <= 65536)
+                        out.data.reserve(size_t(out.size1d) * 3);
+                } else if (starts("DOMAIN_MIN")) {
+                    const char *p = line.data() + 10;
+                    float a, b, c;
+                    if (parse_float_ascii(p, line_end, a) && parse_float_ascii(p, line_end, b) &&
+                        parse_float_ascii(p, line_end, c)) {
+                        out.dmin[0] = a; out.dmin[1] = b; out.dmin[2] = c;
+                    }
+                } else if (starts("DOMAIN_MAX")) {
+                    const char *p = line.data() + 10;
+                    float a, b, c;
+                    if (parse_float_ascii(p, line_end, a) && parse_float_ascii(p, line_end, b) &&
+                        parse_float_ascii(p, line_end, c)) {
+                        out.dmax[0] = a; out.dmax[1] = b; out.dmax[2] = c;
+                    }
+                } else if ((*cur >= '0' && *cur <= '9') || *cur == '-' || *cur == '+' || *cur == '.') {
+                    const char *p = cur;
+                    float r, g, b;
+                    if (parse_float_ascii(p, line_end, r) && parse_float_ascii(p, line_end, g) &&
+                        parse_float_ascii(p, line_end, b)) {
+                        out.data.push_back(r);
+                        out.data.push_back(g);
+                        out.data.push_back(b);
+                    }
+                }
+            }
+            cur = eol ? (eol + 1) : end;
+        }
+        return out.valid();
+    }
+
+    void apply(float c[3], float strength) const {
+        if (strength <= 0.f) return;
+        float nr = std::clamp((c[0] - dmin[0]) / std::max(1e-6f, dmax[0] - dmin[0]), 0.f, 1.f);
+        float ng = std::clamp((c[1] - dmin[1]) / std::max(1e-6f, dmax[1] - dmin[1]), 0.f, 1.f);
+        float nb = std::clamp((c[2] - dmin[2]) / std::max(1e-6f, dmax[2] - dmin[2]), 0.f, 1.f);
+        float out[3] = {c[0], c[1], c[2]};
+        if (size3d >= 2) {
+            const int n = size3d;
+            const float rx = nr * float(n - 1), gx = ng * float(n - 1), bx = nb * float(n - 1);
+            const int r0 = std::min(int(rx), n - 2), g0 = std::min(int(gx), n - 2),
+                      b0 = std::min(int(bx), n - 2);
+            const float fr = rx - r0, fg = gx - g0, fb = bx - b0;
+            auto ptr = [&](int r, int g, int b) -> const float * {
+                return &data[(size_t(b * n + g) * n + r) * 3];
+            };
+            const float *c000 = ptr(r0, g0, b0), *c111 = ptr(r0 + 1, g0 + 1, b0 + 1);
+            const float *ca, *cb;
+            float w0, wa, wb, w1;
+            if (fr >= fg) {
+                if (fg >= fb) {
+                    ca = ptr(r0 + 1, g0, b0); cb = ptr(r0 + 1, g0 + 1, b0);
+                    w0 = 1.f - fr; wa = fr - fg; wb = fg - fb; w1 = fb;
+                } else if (fr >= fb) {
+                    ca = ptr(r0 + 1, g0, b0); cb = ptr(r0 + 1, g0, b0 + 1);
+                    w0 = 1.f - fr; wa = fr - fb; wb = fb - fg; w1 = fg;
+                } else {
+                    ca = ptr(r0, g0, b0 + 1); cb = ptr(r0 + 1, g0, b0 + 1);
+                    w0 = 1.f - fb; wa = fb - fr; wb = fr - fg; w1 = fg;
+                }
+            } else {
+                if (fb >= fg) {
+                    ca = ptr(r0, g0, b0 + 1); cb = ptr(r0, g0 + 1, b0 + 1);
+                    w0 = 1.f - fb; wa = fb - fg; wb = fg - fr; w1 = fr;
+                } else if (fb >= fr) {
+                    ca = ptr(r0, g0 + 1, b0); cb = ptr(r0, g0 + 1, b0 + 1);
+                    w0 = 1.f - fg; wa = fg - fb; wb = fb - fr; w1 = fr;
+                } else {
+                    ca = ptr(r0, g0 + 1, b0); cb = ptr(r0 + 1, g0 + 1, b0);
+                    w0 = 1.f - fg; wa = fg - fr; wb = fr - fb; w1 = fb;
+                }
+            }
+            for (int k = 0; k < 3; ++k)
+                out[k] = w0 * c000[k] + wa * ca[k] + wb * cb[k] + w1 * c111[k];
+        } else if (size1d >= 2) {
+            const float coords[3] = {nr, ng, nb};
+            for (int k = 0; k < 3; ++k) {
+                const float x = coords[k] * float(size1d - 1);
+                const int i0 = std::min(int(x), size1d - 2);
+                const float f = x - i0;
+                out[k] = data[size_t(i0) * 3 + k] * (1.f - f) + data[size_t(i0 + 1) * 3 + k] * f;
+            }
+        }
+        for (int k = 0; k < 3; ++k)
+            c[k] = sat(c[k] + strength * (sat(out[k]) - c[k]));
+    }
+};
+
+struct LutCache {
+    struct Entry {
+        std::string key;
+        std::shared_ptr<const CubeLut> lut;
+    };
+    std::mutex mutex;
+    std::list<Entry> lru;
+    static constexpr size_t kMaxEntries = 8;
+
+    std::shared_ptr<const CubeLut> get(const std::string &path) {
+        if (path.empty()) return nullptr;
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(path, ec);
+        if (ec || sz == 0) return nullptr;
+        const auto mt = std::filesystem::last_write_time(path, ec).time_since_epoch().count();
+        const std::string key =
+            path + "|" + std::to_string(static_cast<unsigned long long>(sz)) + "|" +
+            std::to_string(static_cast<long long>(mt));
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto it = lru.begin(); it != lru.end(); ++it) {
+                if (it->key == key) {
+                    lru.splice(lru.begin(), lru, it);
+                    return it->lut;
+                }
+            }
+        }
+        auto loaded = std::make_shared<CubeLut>();
+        if (!CubeLut::load_from_file(path, *loaded)) return nullptr;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = lru.begin(); it != lru.end(); ++it) {
+            if (it->key == key) {
+                lru.splice(lru.begin(), lru, it);
+                return it->lut;
+            }
+        }
+        lru.push_front({key, loaded});
+        while (lru.size() > kMaxEntries) lru.pop_back();
+        return loaded;
+    }
+};
+
+LutCache &lut_cache() {
+    static LutCache cache;
+    return cache;
+}
+
+std::shared_ptr<const CubeLut> resolve_lut(const spk::Json &j, const std::string &resources,
+                                           float &strength) {
+    strength = num(j, "lut_strength", 100, 0, 100) / 100.f;
+    if (strength <= 1e-5f) return nullptr;
+    if (!j.at("lut_enabled").as_bool(true)) return nullptr;
+    if (j.at("color_mode").as_string() != "lut") return nullptr;
+    const std::string lut_id = j.at("lut_id").as_string();
+    if (lut_id.empty() || lut_id == "none") return nullptr;
+    std::string path = j.at("lut_path").as_string();
+    if (path.empty() && !resources.empty())
+        path = (std::filesystem::path(resources) / "luts" / (lut_id + ".cube")).string();
+    auto lut = lut_cache().get(path);
+    if (!lut && !resources.empty() && !path.empty()) {
+        std::string fallback = (std::filesystem::path(resources) / "luts" / (lut_id + ".cube")).string();
+        if (fallback != path) lut = lut_cache().get(fallback);
+    }
+    return lut;
+}
+
 struct Grade {
     bool enabled = true, curves = false, hsl = false;
     float wb[3], gain, contrast, brightness, shadows, highlights, black, white, saturation,
-        vignette, midpoint;
+        vibrance, vignette, midpoint;
     float balance[4][3]{}, lum[4]{}, hues[8]{}, sats[8]{}, lights[8]{};
     Curve rgb, yl, r, g, b;
     explicit Grade(const spk::Json &j)
@@ -597,6 +837,7 @@ struct Grade {
         black = num(j, "grade_black", 0, 0, 50) / 100;
         white = num(j, "grade_white", 0, 0, 50) / 100;
         saturation = 1 + num(j, "grade_saturation", 0, -100, 100) / 100;
+        vibrance = num(j, "grade_vibrance", 0, -100, 100) / 100;
         vignette = num(j, "grade_vignette", 0, -100, 100) / 100;
         midpoint = num(j, "grade_vignette_midpoint", 50, 0, 100) / 100;
         curves = rgb.active || yl.active || r.active || g.active || b.active;
@@ -632,7 +873,7 @@ struct Grade {
             std::fabs(brightness) > 1e-6f || std::fabs(shadows) > 1e-6f ||
             std::fabs(highlights) > 1e-6f || std::fabs(black) > 1e-6f ||
             std::fabs(white) > 1e-6f || std::fabs(saturation - 1) > 1e-6f ||
-            std::fabs(vignette) > 1e-6f) return false;
+            std::fabs(vibrance) > 1e-6f || std::fabs(vignette) > 1e-6f) return false;
         for (int i = 0; i < 4; i++) {
             if (std::fabs(lum[i]) > 1e-6f) return false;
             for (int k = 0; k < 3; k++)
@@ -669,6 +910,19 @@ struct Grade {
             c[k] = l + (c[k] - l) * saturation;
             c[k] += balance[0][k] + balance[1][k] * ws + balance[2][k] * wm + balance[3][k] * wh;
             c[k] *= 1 + lum[0] + lum[1] * ws + lum[2] * wm + lum[3] * wh;
+        }
+        if (vibrance != 0) {
+            const float mx = std::max({c[0], c[1], c[2]}), mn = std::min({c[0], c[1], c[2]});
+            const float sat_px = mx > 1e-5f ? std::clamp((mx - mn) / mx, 0.f, 1.f) : 0.f;
+            float skin = 1.f;
+            if (vibrance > 0 && c[0] > c[1] && c[1] > c[2] && (c[0] - c[2]) > 1e-5f) {
+                const float h_or = (c[1] - c[2]) / (c[0] - c[2]); // ~0.2..0.7 covers warm skin
+                const float d = std::fabs(h_or - .42f) / .35f;
+                skin = 1.f - .55f * std::max(0.f, 1.f - d * d);
+            }
+            const float lv = luma(c);
+            const float vgain = std::max(0.f, 1.f + vibrance * (1.f - sat_px) * skin * .85f);
+            for (int k = 0; k < 3; ++k) c[k] = lv + (c[k] - lv) * vgain;
         }
         if (hsl) {
             for (int k = 0; k < 3; k++)
@@ -867,8 +1121,8 @@ float date_segment_distance(float x, float y, const SegRect &s) {
  */
 void blur_axis(std::vector<float> &v, int w, int h, int r, bool horizontal) {
     int lines = horizontal ? h : w, n = horizontal ? w : h;
-    std::vector<double> prefix(size_t(n) + 1);
-    for (int line = 0; line < lines; line++) {
+    for_each_row(uint32_t(lines), uint32_t(n), [&](uint32_t line) {
+        std::vector<double> prefix(size_t(n) + 1);
         prefix[0] = 0;
         for (int i = 0; i < n; i++)
             prefix[i + 1] =
@@ -879,7 +1133,7 @@ void blur_axis(std::vector<float> &v, int w, int h, int r, bool horizontal) {
             if (horizontal) v[size_t(line) * w + i] = value;
             else v[size_t(i) * w + line] = value;
         }
-    }
+    });
 }
 
 /**
@@ -893,6 +1147,225 @@ void blur(std::vector<float> &v, int w, int h, int r, int passes = 1) {
         blur_axis(v, w, h, r, true);
         blur_axis(v, w, h, r, false);
     }
+}
+
+void downsample_plane(const std::vector<float> &src, int w, int h,
+                      std::vector<float> &dst, int &sw, int &sh, int ds) {
+    sw = std::max(1, (w + ds - 1) / ds);
+    sh = std::max(1, (h + ds - 1) / ds);
+    dst.resize(size_t(sw) * sh);
+    for_each_row(uint32_t(sh), uint32_t(sw), [&](uint32_t sy) {
+        const int y0 = int(sy) * ds, y1 = std::min(h, y0 + ds);
+        for (int sx = 0; sx < sw; ++sx) {
+            const int x0 = sx * ds, x1 = std::min(w, x0 + ds);
+            float sum = 0.f;
+            int cnt = 0;
+            for (int y = y0; y < y1; ++y)
+                for (int x = x0; x < x1; ++x) {
+                    sum += src[size_t(y) * w + x];
+                    ++cnt;
+                }
+            dst[size_t(sy) * sw + sx] = sum / float(std::max(1, cnt));
+        }
+    });
+}
+
+// Fast edge-preserving Guided Filter (downsampled statistics + full-res apply).
+std::vector<float> guided_filter_plane(const std::vector<float> &guide,
+                                       const std::vector<float> &src,
+                                       int w, int h, int radius, float eps) {
+    const int ds = std::clamp(std::max(w, h) / 1024, 1, 4);
+    int sw = w, sh = h;
+    std::vector<float> gi_s, p_s;
+    const bool same = (&guide == &src);
+    if (ds > 1) {
+        downsample_plane(guide, w, h, gi_s, sw, sh, ds);
+        if (!same) downsample_plane(src, w, h, p_s, sw, sh, ds);
+    }
+    const std::vector<float> &I_s = ds > 1 ? gi_s : guide;
+    const std::vector<float> &P_s = same ? I_s : (ds > 1 ? p_s : src);
+    const int sr = std::max(1, int(std::lround(double(radius) / ds)));
+    const size_t n = size_t(sw) * sh;
+
+    std::vector<float> mean_I = I_s;
+    blur(mean_I, sw, sh, sr, 1);
+
+    std::vector<float> mean_II(n);
+    for (size_t i = 0; i < n; ++i) mean_II[i] = I_s[i] * I_s[i];
+    blur(mean_II, sw, sh, sr, 1);
+
+    std::vector<float> mean_p, mean_Ip;
+    if (!same) {
+        mean_p = P_s;
+        blur(mean_p, sw, sh, sr, 1);
+        mean_Ip.resize(n);
+        for (size_t i = 0; i < n; ++i) mean_Ip[i] = I_s[i] * P_s[i];
+        blur(mean_Ip, sw, sh, sr, 1);
+    }
+
+    std::vector<float> a(n), b(n);
+    for (size_t i = 0; i < n; ++i) {
+        const float var_I = std::max(0.f, mean_II[i] - mean_I[i] * mean_I[i]);
+        const float cov_Ip = same ? var_I : (mean_Ip[i] - mean_I[i] * mean_p[i]);
+        const float ak = cov_Ip / (var_I + eps);
+        a[i] = ak;
+        b[i] = (same ? mean_I[i] : mean_p[i]) - ak * mean_I[i];
+    }
+    blur(a, sw, sh, sr, 1);
+    blur(b, sw, sh, sr, 1);
+
+    std::vector<float> out(size_t(w) * h);
+    for_each_row(uint32_t(h), uint32_t(w), [&](uint32_t y) {
+        const float fy_pos = ds > 1 ? std::clamp((float(y) + .5f) / ds - .5f, 0.f, float(sh - 1)) : float(y);
+        const int y0 = int(fy_pos), y1 = std::min(y0 + 1, sh - 1);
+        const float wy = fy_pos - y0;
+        for (int x = 0; x < w; ++x) {
+            const size_t idx = size_t(y) * w + x;
+            float ak, bk;
+            if (ds == 1) {
+                ak = a[idx];
+                bk = b[idx];
+            } else {
+                const float fx_pos = std::clamp((float(x) + .5f) / ds - .5f, 0.f, float(sw - 1));
+                const int x0 = int(fx_pos), x1 = std::min(x0 + 1, sw - 1);
+                const float wx = fx_pos - x0;
+                const size_t i00 = size_t(y0) * sw + x0, i10 = size_t(y0) * sw + x1;
+                const size_t i01 = size_t(y1) * sw + x0, i11 = size_t(y1) * sw + x1;
+                ak = (a[i00] * (1 - wx) + a[i10] * wx) * (1 - wy) + (a[i01] * (1 - wx) + a[i11] * wx) * wy;
+                bk = (b[i00] * (1 - wx) + b[i10] * wx) * (1 - wy) + (b[i01] * (1 - wx) + b[i11] * wx) * wy;
+            }
+            out[idx] = ak * guide[idx] + bk;
+        }
+    });
+    return out;
+}
+
+void apply_denoise(Image16 &im, int ox, int oy, int pw, int ph, float denoise) {
+    if (denoise <= 0.f || pw < 4 || ph < 4) return;
+    const float t = std::clamp(denoise / 100.f, 0.f, 1.f);
+    const float scale = std::max(1.f, float(std::max(pw, ph)) / 1024.f);
+    const size_t total = size_t(pw) * ph;
+    constexpr float inv65535 = 1.f / 65535.f;
+    std::vector<float> y_plane(total), cb(total), cr(total);
+    for_each_row(uint32_t(ph), uint32_t(pw), [&](uint32_t py) {
+        const auto *row = &im.rgba[(size_t(oy + int(py)) * im.width + ox) * 4];
+        for (int px = 0; px < pw; ++px) {
+            const float r = row[px * 4 + 0] * inv65535;
+            const float g = row[px * 4 + 1] * inv65535;
+            const float b = row[px * 4 + 2] * inv65535;
+            const float yv = .2126f * r + .7152f * g + .0722f * b;
+            const size_t i = size_t(py) * pw + px;
+            y_plane[i] = yv;
+            cb[i] = b - yv;
+            cr[i] = r - yv;
+        }
+    });
+
+    const int r_y = std::max(2, int(std::lround(4.f * scale)));
+    const int r_c = std::max(4, int(std::lround(10.f * scale)));
+    const float eps_y = 0.0004f + t * t * 0.0032f;
+    const float eps_c = 0.0012f + t * t * 0.012f;
+
+    std::vector<float> y_sm = guided_filter_plane(y_plane, y_plane, pw, ph, r_y, eps_y);
+    std::vector<float> cb_sm = guided_filter_plane(y_plane, cb, pw, ph, r_c, eps_c);
+    std::vector<float> cr_sm = guided_filter_plane(y_plane, cr, pw, ph, r_c, eps_c);
+    const float wc = std::min(1.f, t * 1.15f);
+
+    for_each_row(uint32_t(ph), uint32_t(pw), [&](uint32_t py) {
+        auto *row = &im.rgba[(size_t(oy + int(py)) * im.width + ox) * 4];
+        for (int px = 0; px < pw; ++px) {
+            const size_t i = size_t(py) * pw + px;
+            const float y0 = y_plane[i];
+            const float wy = t * (.42f + .58f * (1.f - smooth(.15f, .75f, y0)));
+            const float y1 = sat(y0 + wy * (y_sm[i] - y0));
+            const float cb1 = cb[i] + wc * (cb_sm[i] - cb[i]);
+            const float cr1 = cr[i] + wc * (cr_sm[i] - cr[i]);
+            const float r = sat(y1 + cr1);
+            const float b = sat(y1 + cb1);
+            const float g = sat((y1 - .2126f * r - .0722f * b) / .7152f);
+            row[px * 4 + 0] = quant(r);
+            row[px * 4 + 1] = quant(g);
+            row[px * 4 + 2] = quant(b);
+        }
+    });
+}
+
+void apply_clarity_sharpen(Image16 &im, int ox, int oy, int pw, int ph,
+                           float clarity, float sharpen) {
+    if ((std::fabs(clarity) < 1e-4f && sharpen <= 0.f) || pw < 4 || ph < 4) return;
+    const float scale = std::max(1.f, float(std::max(pw, ph)) / 1024.f);
+    const size_t total = size_t(pw) * ph;
+    constexpr float inv65535 = 1.f / 65535.f;
+    std::vector<float> y_plane(total);
+    for_each_row(uint32_t(ph), uint32_t(pw), [&](uint32_t py) {
+        const auto *row = &im.rgba[(size_t(oy + int(py)) * im.width + ox) * 4];
+        for (int px = 0; px < pw; ++px) {
+            const float r = row[px * 4 + 0] * inv65535;
+            const float g = row[px * 4 + 1] * inv65535;
+            const float b = row[px * 4 + 2] * inv65535;
+            y_plane[size_t(py) * pw + px] = .2126f * r + .7152f * g + .0722f * b;
+        }
+    });
+
+    std::vector<float> y_cl_base;
+    if (std::fabs(clarity) >= 1e-4f) {
+        const int r_cl = std::max(6, int(std::lround(18.f * scale)));
+        y_cl_base = guided_filter_plane(y_plane, y_plane, pw, ph, r_cl, 0.015f);
+    }
+
+    std::vector<float> y_sh_blur;
+    if (sharpen > 0.f) {
+        const int r_sh = std::max(1, int(std::lround(1.1f * scale)));
+        y_sh_blur = y_plane;
+        blur(y_sh_blur, pw, ph, r_sh, 2);
+    }
+
+    const float tc = std::clamp(clarity / 100.f, -1.f, 1.f);
+    const float ts = std::clamp(sharpen / 100.f, 0.f, 1.f);
+    for_each_row(uint32_t(ph), uint32_t(pw), [&](uint32_t py) {
+        auto *row = &im.rgba[(size_t(oy + int(py)) * im.width + ox) * 4];
+        for (int px = 0; px < pw; ++px) {
+            const size_t i = size_t(py) * pw + px;
+            const float y0 = y_plane[i];
+            float y1 = y0;
+            if (!y_cl_base.empty()) {
+                const float w_mid = .25f + .75f * (4.f * y0 * (1.f - y0));
+                y1 += tc * 1.10f * w_mid * (y0 - y_cl_base[i]);
+            }
+            if (!y_sh_blur.empty()) {
+                float dy = y0 - y_sh_blur[i];
+                const float ady = std::fabs(dy);
+                const float core = ady > .004f ? (ady - .004f) / ady : 0.f;
+                dy = std::clamp(dy * core, -.14f, .14f);
+                y1 += ts * 1.65f * dy;
+            }
+            y1 = sat(y1);
+            const float r0 = row[px * 4 + 0] * inv65535;
+            const float g0 = row[px * 4 + 1] * inv65535;
+            const float b0 = row[px * 4 + 2] * inv65535;
+            if (y0 > 1e-4f) {
+                const float ratio = std::clamp(y1 / y0, 0.f, 2.5f);
+                const float delta = y1 - y0;
+                // Blend ratio scaling with small additive luma lift when scaling would saturate highlights.
+                const float r_sc = sat(r0 * ratio), g_sc = sat(g0 * ratio), b_sc = sat(b0 * ratio);
+                const float peak = std::max({r0 * ratio, g0 * ratio, b0 * ratio});
+                if (peak > 1.f) {
+                    row[px * 4 + 0] = quant(r0 + delta);
+                    row[px * 4 + 1] = quant(g0 + delta);
+                    row[px * 4 + 2] = quant(b0 + delta);
+                } else {
+                    row[px * 4 + 0] = quant(r_sc);
+                    row[px * 4 + 1] = quant(g_sc);
+                    row[px * 4 + 2] = quant(b_sc);
+                }
+            } else {
+                const float delta = y1 - y0;
+                row[px * 4 + 0] = quant(r0 + delta);
+                row[px * 4 + 1] = quant(g0 + delta);
+                row[px * 4 + 2] = quant(b0 + delta);
+            }
+        }
+    });
 }
 
 void date(Image16 &im, const spk::Json &j, int ix, int iy, int iw, int ih) {
@@ -1175,13 +1648,19 @@ Image16 apply_edits(const uint16_t *pixels, uint32_t w, uint32_t h, uint32_t str
     Grade grade(edits);
     FrameLayout f(geo.out_w, geo.out_h, edits);
     LightLeak leak(edits);
+    float lut_strength = 1.f;
+    const auto lut = resolve_lut(edits, resources, lut_strength);
+    const float denoise = grade.enabled ? num(edits, "grade_denoise", 0, 0, 100) : 0.f;
+    const float clarity = grade.enabled ? num(edits, "grade_clarity", 0, -100, 100) : 0.f;
+    const float sharpen = grade.enabled ? num(edits, "grade_sharpen", 0, 0, 100) : 0.f;
     const bool silver_edr = edits.at("silver_highlight_edr").as_bool();
     const bool guard = !silver_edr && foliage_gate && foliage_gate->active();
     if (uint64_t(f.width) * f.height > 300000000ull)
         throw std::runtime_error("Edited output exceeds 300 megapixels");
     // Keep this predicate in sync with every visual key consumed below. A new overlay or
     // crop field must make identity() false, otherwise the fast path would silently skip it.
-    if (identity_geometry(geo) && !silver_edr && !guard && grade.identity() && f.identity()
+    if (identity_geometry(geo) && !silver_edr && !guard && !lut && denoise <= 0.f
+        && std::fabs(clarity) < 1e-4f && sharpen <= 0.f && grade.identity() && f.identity()
         && !date_active(edits) && !leak.active()) {
         Image16 out;
         out.width = w;
@@ -1236,7 +1715,8 @@ Image16 apply_edits(const uint16_t *pixels, uint32_t w, uint32_t h, uint32_t str
         for (uint32_t y = f.top + geo.out_h; y < out.height; ++y) fill_span(y, 0, out.width);
     }
     const bool id_geo = identity_geometry(geo);
-    if (id_geo && !silver_edr && !guard && grade.identity()) {
+    const bool defer_grade = (lut != nullptr) || (denoise > 0.f);
+    if (id_geo && !silver_edr && !guard && !defer_grade && grade.identity()) {
         const size_t row_values = size_t(w) * 4;
         for_each_row(h, w, [&](uint32_t y) {
             auto *dst = &out.rgba[(size_t(y + f.top) * out.width + f.left) * 4];
@@ -1267,7 +1747,7 @@ Image16 apply_edits(const uint16_t *pixels, uint32_t w, uint32_t h, uint32_t str
                     if (sample_foliage_gate(*foliage_gate, double(x), double(y), w, h, w_src, h_src))
                         apply_foliage_guard_pixel(c, w_src, h_src);
                 }
-                grade.apply(c, (x + .5f) * inv_w, ny);
+                if (!defer_grade) grade.apply(c, (x + .5f) * inv_w, ny);
                 dst[0] = quant(c[0]);
                 dst[1] = quant(c[1]);
                 dst[2] = quant(c[2]);
@@ -1302,13 +1782,36 @@ Image16 apply_edits(const uint16_t *pixels, uint32_t w, uint32_t h, uint32_t str
                     if (sample_foliage_gate(*foliage_gate, sx, sy, w, h, w_src, h_src))
                         apply_foliage_guard_pixel(c, w_src, h_src);
                 }
-                grade.apply(c, (x + .5f) * inv_w, ny);
+                if (!defer_grade) grade.apply(c, (x + .5f) * inv_w, ny);
                 dst[0] = quant(c[0]);
                 dst[1] = quant(c[1]);
                 dst[2] = quant(c[2]);
                 dst[3] = 65535;
             }
         });
+    }
+    if (denoise > 0.f) {
+        apply_denoise(out, int(f.left), int(f.top), int(geo.out_w), int(geo.out_h), denoise);
+    }
+    if (defer_grade && (lut || !grade.identity())) {
+        constexpr float inv65535 = 1.f / 65535.f;
+        const float inv_w = 1.f / float(geo.out_w), inv_h = 1.f / float(geo.out_h);
+        for_each_row(geo.out_h, geo.out_w, [&](uint32_t y) {
+            const float ny = (y + .5f) * inv_h;
+            auto *dst = &out.rgba[(size_t(y + f.top) * out.width + f.left) * 4];
+            for (uint32_t x = 0; x < geo.out_w; ++x, dst += 4) {
+                float c[3] = {dst[0] * inv65535, dst[1] * inv65535, dst[2] * inv65535};
+                if (lut) lut->apply(c, lut_strength);
+                grade.apply(c, (x + .5f) * inv_w, ny);
+                dst[0] = quant(c[0]);
+                dst[1] = quant(c[1]);
+                dst[2] = quant(c[2]);
+            }
+        });
+    }
+    if (std::fabs(clarity) >= 1e-4f || sharpen > 0.f) {
+        apply_clarity_sharpen(out, int(f.left), int(f.top), int(geo.out_w), int(geo.out_h),
+                              clarity, sharpen);
     }
     // When the caller only wants histogram statistics (opening the histogram panel), apply the
     // light leak strictly inside the photo frame in-place, analyze, and skip all border/date work.

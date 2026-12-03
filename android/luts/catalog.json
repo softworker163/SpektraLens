@@ -1,0 +1,111 @@
+[
+  {
+    "id": "fuji_classic_chrome",
+    "name": "Classic Chrome",
+    "subtitle": "富士经典正片 · 人文扫街",
+    "category": "富士",
+    "source": "YahiaAngelo/Film-Luts (MIT)",
+    "file": "fuji_classic_chrome.cube",
+    "size": 13
+  },
+  {
+    "id": "fuji_astia",
+    "name": "Astia 柔和",
+    "subtitle": "富士柔和清透 · 日常人像",
+    "category": "富士",
+    "source": "YahiaAngelo/Film-Luts (MIT)",
+    "file": "fuji_astia.cube",
+    "size": 13
+  },
+  {
+    "id": "fuji_pro_neg_hi",
+    "name": "Pro Neg Hi",
+    "subtitle": "富士高反差人像 · 通透立体",
+    "category": "富士",
+    "source": "YahiaAngelo/Film-Luts (MIT)",
+    "file": "fuji_pro_neg_hi.cube",
+    "size": 13
+  },
+  {
+    "id": "fuji_velvia",
+    "name": "Velvia 鲜艳",
+    "subtitle": "富士高饱和风光 · 浓郁明快",
+    "category": "富士",
+    "source": "YahiaAngelo/Film-Luts (MIT)",
+    "file": "fuji_velvia.cube",
+    "size": 13
+  },
+  {
+    "id": "slay_portrait",
+    "name": "清透人像",
+    "subtitle": "slay Portrait · 柔和暖调肤色",
+    "category": "人像",
+    "source": "slaycamera/luts (CC-BY-4.0)",
+    "file": "slay_portrait.cube",
+    "size": 33
+  },
+  {
+    "id": "slay_amber",
+    "name": "日落暖金",
+    "subtitle": "slay Amber · 暖阳通透氛围",
+    "category": "日系",
+    "source": "slaycamera/luts (CC-BY-4.0)",
+    "file": "slay_amber.cube",
+    "size": 33
+  },
+  {
+    "id": "slay_fade",
+    "name": "哑光退色",
+    "subtitle": "slay Fade · 轻复古低反差",
+    "category": "日系",
+    "source": "slaycamera/luts (CC-BY-4.0)",
+    "file": "slay_fade.cube",
+    "size": 33
+  },
+  {
+    "id": "slay_film",
+    "name": "现代电影",
+    "subtitle": "slay Film · 青暗部暖高光",
+    "category": "电影",
+    "source": "slaycamera/luts (CC-BY-4.0)",
+    "file": "slay_film.cube",
+    "size": 33
+  },
+  {
+    "id": "kodak_2383",
+    "name": "Kodak 2383",
+    "subtitle": "好莱坞胶片拷贝 · 浓郁对比",
+    "category": "电影",
+    "source": "YahiaAngelo/Film-Luts (MIT)",
+    "file": "kodak_2383.cube",
+    "size": 13
+  },
+  {
+    "id": "fuji_3513",
+    "name": "Fuji 3513",
+    "subtitle": "日系青冷胶片拷贝 · 电影感",
+    "category": "电影",
+    "source": "YahiaAngelo/Film-Luts (MIT)",
+    "file": "fuji_3513.cube",
+    "size": 13
+  },
+  {
+    "id": "slay_neon",
+    "name": "夜景霓虹",
+    "subtitle": "slay Neon · 城市夜拍冷调",
+    "category": "夜景",
+    "source": "slaycamera/luts (CC-BY-4.0)",
+    "file": "slay_neon.cube",
+    "size": 33
+  },
+  {
+    "id": "fuji_acros",
+    "name": "Acros 黑白",
+    "subtitle": "富士精细黑白 · 深邃阶调",
+    "category": "黑白",
+    "source": "YahiaAngelo/Film-Luts (MIT)",
+    "file": "fuji_acros.cube",
+    "size": 13,
+    "monochrome": true
+  }
+]
